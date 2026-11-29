@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0](https://github.com/zookzook/elixir-mongodb-driver/compare/v1.6.4...v1.7.0) (2026-11-29)
+
+
+### Features
+
+* cacertfile, verify from URI ([#307](https://github.com/zookzook/elixir-mongodb-driver/issues/307)) ([f42b86f](https://github.com/zookzook/elixir-mongodb-driver/commit/f42b86fb40affe2a2630685833016212e159c231))
+
+
+### Bug Fixes
+
+* a call on an ended session returns an error instead of waiting forever ([#309](https://github.com/zookzook/elixir-mongodb-driver/issues/309)) ([bb2a806](https://github.com/zookzook/elixir-mongodb-driver/commit/bb2a8062fe9d583d80862d24b6f40a4f9430350c))
+* the spec of find_one_and_update permits an aggregation pipeline ([#313](https://github.com/zookzook/elixir-mongodb-driver/issues/313)) ([81f840d](https://github.com/zookzook/elixir-mongodb-driver/commit/81f840d924d1d9c38e03273333753b2f9a7341b0))
+
 ## [1.6.4](https://github.com/zookzook/elixir-mongodb-driver/compare/v1.6.3...v1.6.4) (2026-05-27)
 
 
