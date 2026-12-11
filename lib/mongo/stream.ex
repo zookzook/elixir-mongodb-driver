@@ -81,7 +81,11 @@ defmodule Mongo.Stream do
           Mongo.Stream.checkin_session(type, session, topology_pid)
 
         %Mongo.Stream{topology_pid: topology_pid, session: {type, session}} = stream ->
-          with :ok <- kill_cursors(stream) do
+          ## The session is checked in even if the cursor could not be killed,
+          ## otherwise its process would never end.
+          try do
+            kill_cursors(stream)
+          after
             Mongo.Stream.checkin_session(type, session, topology_pid)
           end
 
