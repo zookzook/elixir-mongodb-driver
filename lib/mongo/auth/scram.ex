@@ -14,13 +14,13 @@ defmodule Mongo.Auth.SCRAM do
     nonce = nonce()
     first_bare = first_bare(username, nonce)
     payload = first_message(first_bare)
-    message = [saslStart: 1, mechanism: mechanism, payload: payload]
+    message = [saslStart: 1, mechanism: mechanism, payload: payload, options: [skipEmptyExchange: true]]
 
     result =
       with {:ok, _flags, %{"ok" => ok} = reply} when ok == 1 <- Utils.command(-3, message, s),
            {message, signature} = first(reply, first_bare, username, password, nonce, digest),
            {:ok, _flags, %{"ok" => ok} = reply} when ok == 1 <- Utils.command(-4, message, s),
-           message = second(reply, signature),
+           {:cont, message} <- second(reply, signature),
            {:ok, _flags, %{"ok" => ok} = reply} when ok == 1 <- Utils.command(-5, message, s),
            do: final(reply)
 
@@ -56,10 +56,15 @@ defmodule Mongo.Auth.SCRAM do
     {message, server_signature}
   end
 
-  defp second(%{"conversationId" => conversation_id, "payload" => payload}, signature) do
+  defp second(%{"conversationId" => conversation_id, "payload" => payload} = reply, signature) do
     params = parse_payload(payload)
     ^signature = params["v"] |> Base.decode64!()
-    [saslContinue: 1, conversationId: conversation_id, payload: %BSON.Binary{binary: ""}]
+
+    case reply do
+      # The server supports `skipEmptyExchange`, the conversation ends here
+      %{"done" => true} -> :ok
+      _other -> {:cont, [saslContinue: 1, conversationId: conversation_id, payload: %BSON.Binary{binary: ""}]}
+    end
   end
 
   defp final(%{"conversationId" => _, "payload" => %BSON.Binary{binary: ""}, "done" => true}) do
