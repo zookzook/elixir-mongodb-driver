@@ -54,6 +54,15 @@ defmodule Mongo.CursorTest do
     assert_receive {:DOWN, ^ref, :process, ^session, _reason}
   end
 
+  test "a stream raises the error of a failed getMore", c do
+    stream = open_stream(c)
+    kill_cursor_on_server(c, stream)
+
+    error = assert_raise Mongo.Error, fn -> Enum.to_list(stream) end
+    ## CursorNotFound
+    assert error.code == 43
+  end
+
   test "a stream leaves an explicit session to its owner", c do
     {:ok, session} = Mongo.Session.start_session(c.pid, :read, [])
     stream = open_stream(c, session: session)

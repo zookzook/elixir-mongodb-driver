@@ -111,7 +111,7 @@ defmodule Mongo.Stream do
         {:ok, %{"cursor" => %{"id" => cursor_id, "nextBatch" => docs}, "ok" => ok}} when ok == 1 ->
           {docs, %{stream | cursor: cursor_id}}
 
-        error ->
+        {:error, error} ->
           raise error
       end
     end
