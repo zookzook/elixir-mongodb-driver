@@ -1,6 +1,8 @@
 defmodule Mongo.CursorTest do
   use CollectionCase, async: false
 
+  @stream_coll "stream_sessions"
+
   test "tailable cursors with awaitData", c do
     coll = "tailable_cursors"
     init_docs = Stream.cycle([%{"foo" => 42}]) |> Enum.take(5)
@@ -63,6 +65,22 @@ defmodule Mongo.CursorTest do
     assert error.code == 43
   end
 
+  test "a stream with max_time reads more than one batch", c do
+    assert 10 = open_stream(c, max_time: 5_000) |> Enum.count()
+    assert 10 = Mongo.aggregate(c.pid, @stream_coll, [], batch_size: 2, max_time: 5_000) |> Enum.count()
+  end
+
+  test "a tailable cursor with awaitData sends max_time with a getMore", c do
+    coll = "tailable_max_time"
+
+    assert :ok = Mongo.create(c.pid, coll, capped: true, size: 1_000_000)
+    assert {:ok, _} = Mongo.insert_many(c.pid, coll, Enum.map(1..4, fn n -> %{n: n} end))
+    assert [_, _, _, _] = Mongo.find(c.pid, coll, %{}, tailable: true, await_data: true, batch_size: 2, max_time: 500) |> Enum.take(4)
+
+    max_times = for %Mongo.Events.CommandStartedEvent{command_name: :getMore, command: command} <- EventCatcher.events(c.catcher), do: command[:maxTimeMS]
+    assert [500 | _] = max_times
+  end
+
   test "a stream leaves an explicit session to its owner", c do
     {:ok, session} = Mongo.Session.start_session(c.pid, :read, [])
     stream = open_stream(c, session: session)
@@ -90,8 +108,6 @@ defmodule Mongo.CursorTest do
             }} ==
              Mongo.find(c.pid, "test", _id: ["$gth": 1])
   end
-
-  @stream_coll "stream_sessions"
 
   ## a stream whose cursor is still open on the server after the first batch
   defp open_stream(c, opts \\ []) do
