@@ -35,6 +35,35 @@ defmodule Mongo.CursorTest do
     assert [:killCursors | _] = EventCatcher.succeeded_events(catcher) |> Enum.map(fn event -> event.command_name end)
   end
 
+  test "a stream ends its session when it stops early and the cursor is gone on the server", c do
+    %Mongo.Stream{session: {:own, session}} = stream = open_stream(c)
+    ref = Process.monitor(session)
+    kill_cursor_on_server(c, stream)
+
+    ## killCursors answers with cursorsNotFound
+    assert [%{"n" => _}] = Enum.take(stream, 1)
+    assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+  end
+
+  test "a stream ends its session when a getMore fails", c do
+    %Mongo.Stream{session: {:own, session}} = stream = open_stream(c)
+    ref = Process.monitor(session)
+    kill_cursor_on_server(c, stream)
+
+    assert catch_error(Enum.to_list(stream))
+    assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+  end
+
+  test "a stream leaves an explicit session to its owner", c do
+    {:ok, session} = Mongo.Session.start_session(c.pid, :read, [])
+    stream = open_stream(c, session: session)
+    kill_cursor_on_server(c, stream)
+
+    assert [%{"n" => _}] = Enum.take(stream, 1)
+    assert Mongo.Session.alive?(session)
+    assert :ok = Mongo.Session.end_session(c.pid, session)
+  end
+
   # issue #35: Crash executing find function without enough permission
   test "matching errors in the next function of the stream api", c do
     assert {:error,
@@ -51,5 +80,19 @@ defmodule Mongo.CursorTest do
               not_writable_primary_or_recovering: false
             }} ==
              Mongo.find(c.pid, "test", _id: ["$gth": 1])
+  end
+
+  @stream_coll "stream_sessions"
+
+  ## a stream whose cursor is still open on the server after the first batch
+  defp open_stream(c, opts \\ []) do
+    Mongo.delete_many(c.pid, @stream_coll, %{})
+    assert {:ok, _} = Mongo.insert_many(c.pid, @stream_coll, Enum.map(1..10, fn n -> %{n: n} end))
+    Mongo.find(c.pid, @stream_coll, %{}, Keyword.put(opts, :batch_size, 2))
+  end
+
+  ## the server reports the cursor as not found from now on, as it does after a cursor timeout
+  defp kill_cursor_on_server(c, %Mongo.Stream{cursor: cursor}) do
+    assert {:ok, %{"cursorsKilled" => [^cursor]}} = Mongo.command(c.pid, killCursors: @stream_coll, cursors: [cursor])
   end
 end
