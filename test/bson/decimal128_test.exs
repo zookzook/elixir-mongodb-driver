@@ -84,6 +84,58 @@ defmodule BSON.Decimal128Test do
     assert_raise ArgumentError, fn -> BSON.Decimal128.encode(%Decimal{coef: 1, exp: -6177}) end
   end
 
+  test "BSON.Decimal128.encode/1 clamps exponent boundaries" do
+    # Upper boundary: exponent is clamped by increasing the coefficient
+    assert_encoded(
+      %Decimal{coef: 1, exp: 6112},
+      %Decimal{coef: 10, exp: 6111}
+    )
+
+    # Lower boundary: exponent is clamped by removing a trailing zero
+    assert_encoded(
+      %Decimal{coef: 10, exp: -6177},
+      %Decimal{coef: 1, exp: -6176}
+    )
+
+    # Cannot be represented exactly
+    assert_raise ArgumentError, fn ->
+      BSON.Decimal128.encode(%Decimal{coef: 1, exp: -6177})
+    end
+  end
+
+  test "BSON.Decimal128.encode/1 removes multiple trailing zeros" do
+    assert_encoded(
+      %Decimal{
+        coef: 12_345_678_901_234_567_890_123_456_789_012_340_000,
+        exp: 0
+      },
+      %Decimal{
+        coef: 1_234_567_890_123_456_789_012_345_678_901_234,
+        exp: 4
+      }
+    )
+  end
+
+  test "BSON.Decimal128.encode/1 rejects oversized negative coefficients" do
+    coefficient = Integer.pow(10, 34) + 1
+
+    assert_raise ArgumentError, fn ->
+      BSON.Decimal128.encode(%Decimal{
+        sign: -1,
+        coef: coefficient,
+        exp: 0
+      })
+    end
+  end
+
+  test "BSON.Decimal128.encode/1 rejects a 35-digit coefficient" do
+    coefficient = Integer.pow(10, 34) + 1
+
+    assert_raise ArgumentError, fn ->
+      BSON.Decimal128.encode(%Decimal{coef: coefficient, exp: 0})
+    end
+  end
+
   defp assert_encoded(decimal, expected_decimal) do
     assert decimal |> BSON.Decimal128.encode() |> BSON.Decimal128.decode() == expected_decimal
   end
