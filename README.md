@@ -698,10 +698,14 @@ The driver provides a workflow similar to Ecto that can be used to create migrat
 First we create a migration script:
 
 ```elixir
-
-mix mongo.gen.migration add_indexes
-
+config :mongodb_driver, :migration, otp_app: :my_app
 ```
+
+```sh
+mix mongo.gen.migration add_indexes
+```
+
+When the driver is used as a dependency, set `:otp_app` to the consuming application's OTP app. Otherwise the generator may resolve the default `:mongodb_driver` app to the dependency directory. The generator stops with a configuration message if that would happen.
 
 In `priv/mongo/migrations` you will find an Elixir script like `20220322173354_add_indexes.exs`:
 
@@ -805,8 +809,15 @@ For more information see:
 
 ### Configuration:
 
-You need to configure the migration module and specify at least the `:otp_app` and `:topology` values. Here are the
-default values:
+Configure the migration module in the `:mongodb_driver` application environment. When the driver is used as a dependency, set `:otp_app` to your application's OTP app so migration files are generated and loaded from your application's `priv` directory. For example, for an application named `:my_app`:
+
+    config :mongodb_driver, :migration,
+      otp_app: :my_app,
+      topology: :mongo,
+      collection: "migrations",
+      path: "migrations"
+
+The standalone defaults are:
 
     config :mongodb_driver,
         migration:
@@ -821,7 +832,7 @@ The following options are available:
 
 - `:collection` - Version numbers of migrations will be saved in a collection named `migrations` by default.
 - `:path` - the `priv` directory for migrations. `:path` defaults to "migrations" and migrations should be placed at "priv/mongo/migrations". The pattern to build the path is `:priv/:topology/:path`
-- `:otp_app` - the name of the otp_app to resolve the `priv` folder, defaults to `:mongodb_driver`. In most cases you use your application name.
+- `:otp_app` - the name of the OTP app used to resolve the `priv` folder. It defaults to `:mongodb_driver` when running the driver directly; when using the driver as a dependency, set it to your application name.
 - `:topology` - the topology for running the migrations, `:topology` defaults to `:mongo`
 
 ### Supporting multiple topologies:
