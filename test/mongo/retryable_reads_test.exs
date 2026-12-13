@@ -80,4 +80,47 @@ defmodule Mongo.RetryableReadsTest do
 
     assert [:count | _] = EventCatcher.retryable_read_events(catcher) |> Enum.map(fn event -> event.command_name end)
   end
+
+  @tag :rs_required
+  test "find retries the initial command", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    Mongo.insert_one(top, coll, %{name: "Waldo"})
+
+    cmd = [
+      configureFailPoint: "failCommand",
+      mode: [times: 1],
+      data: [errorCode: 6, failCommands: ["find"]]
+    ]
+
+    assert {:ok, _} = Mongo.admin_command(top, cmd)
+
+    assert [%{"name" => "Waldo"}] =
+             top
+             |> Mongo.find(coll, %{}, retryable_reads: true)
+             |> Enum.to_list()
+
+    assert [:find] = EventCatcher.retryable_read_events(catcher) |> Enum.map(& &1.command_name)
+  end
+
+  @tag :rs_required
+  test "getMore is not retried", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    Mongo.insert_many(top, coll, [%{index: 1}, %{index: 2}])
+
+    cmd = [
+      configureFailPoint: "failCommand",
+      mode: [times: 1],
+      data: [errorCode: 6, failCommands: ["getMore"]]
+    ]
+
+    assert {:ok, _} = Mongo.admin_command(top, cmd)
+
+    assert_raise Mongo.Error, fn ->
+      top
+      |> Mongo.find(coll, %{}, batch_size: 1, retryable_reads: true)
+      |> Enum.to_list()
+    end
+
+    assert [] = EventCatcher.retryable_read_events(catcher)
+  end
 end
