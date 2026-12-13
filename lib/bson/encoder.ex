@@ -152,7 +152,13 @@ defmodule BSON.Encoder do
     [<<IO.iodata_length(iodata) + 5::int32()>>, iodata, 0x00]
   end
 
-  defp cstring(string), do: [string, 0x00]
+  defp cstring(string) do
+    if :binary.match(string, <<0>>) != :nomatch do
+      raise Mongo.Error.exception("BSON null-terminated strings cannot contain null bytes")
+    end
+
+    [string, 0x00]
+  end
 
   defp key(value) when is_atom(value), do: {:atom, cstring(Atom.to_string(value))}
   defp key(value) when is_binary(value), do: {:binary, cstring(value)}
