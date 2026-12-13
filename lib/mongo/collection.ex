@@ -911,7 +911,8 @@ defmodule Mongo.Collection do
 
   defmacro embeds_one(name, mod, opts) do
     quote do
-      Collection.__embeds_one__(__MODULE__, unquote(name), unquote(mod), unquote(opts))
+      type = unquote(Macro.escape({{:., [], [mod, :t]}, [], []}))
+      Collection.__embeds_one__(__MODULE__, unquote(name), unquote(mod), type, unquote(opts))
     end
   end
 
@@ -920,14 +921,16 @@ defmodule Mongo.Collection do
 
     quote do
       Collection.__embeds_module__(__ENV__, unquote(mod), unquote(Macro.escape(block)))
-      Collection.__embeds_one__(__MODULE__, unquote(name), unquote(mod), unquote(opts))
+      type = unquote(Macro.escape({{:., [], [mod, :t]}, [], []}))
+      Collection.__embeds_one__(__MODULE__, unquote(name), unquote(mod), type, unquote(opts))
     end
   end
 
   @doc """
   Adds the struct to the `embeds_one` list.
   """
-  def __embeds_one__(mod, name, target, opts) do
+  def __embeds_one__(mod, name, target, type, opts) do
+    Module.put_attribute(mod, :types, {name, type})
     Module.put_attribute(mod, :embed_ones, {name, target, add_name(mod, opts, name)})
   end
 

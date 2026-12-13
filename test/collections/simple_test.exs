@@ -100,6 +100,12 @@ defmodule Collections.SimpleTest do
     assert %{"c_at" => ^ts, "modified" => ^ts} = map_card
   end
 
+  test "embeds_one includes its embedded document type", _c do
+    types = Collections.SimpleTest.Card.__collection__(:types) |> Map.new()
+
+    assert Macro.to_string(types.label) == "Label.t()"
+  end
+
   test "load and dump", _c do
     alias Collections.SimpleTest.Card
     alias Collections.SimpleTest.Label

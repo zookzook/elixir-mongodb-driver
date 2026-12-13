@@ -33,6 +33,13 @@ defmodule Collections.InlinedTest do
     Code.ensure_compiled!(Person.Thing)
   end
 
+  test "inlined embeds_one attributes include their document types", _c do
+    types = Person.__collection__(:types) |> Map.new()
+
+    assert Macro.to_string(types.friend) == "Collections.InlinedTest.Person.Friend.t()"
+    assert Macro.to_string(types.hobby) == "Collections.InlinedTest.Person.Hobby.t()"
+  end
+
   test "can create a document for an inlined collection", _c do
     new_person = %{
       Person.new()
