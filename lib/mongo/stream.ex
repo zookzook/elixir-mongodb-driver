@@ -100,7 +100,7 @@ defmodule Mongo.Stream do
           getMore: %BSON.LongNumber{value: stream.cursor},
           collection: only_coll(stream.coll),
           batchSize: stream.opts[:batch_size],
-          maxTimeMS: stream.opts[:max_time]
+          maxTimeMS: max_await_time(stream)
         ]
         |> filter_nils()
 
@@ -113,6 +113,15 @@ defmodule Mongo.Stream do
 
         {:error, error} ->
           raise error
+      end
+    end
+
+    ## The server accepts maxTimeMS on a getMore only for a cursor with awaitData,
+    ## where it is the time to wait for new documents.
+    defp max_await_time(%{cmd: cmd, opts: opts}) do
+      case cmd[:awaitData] == true do
+        true -> opts[:max_time]
+        false -> nil
       end
     end
 
