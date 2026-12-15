@@ -416,7 +416,7 @@ defmodule Mongo.Topology do
   ##
   # checkout a new session
   #
-  def handle_call({:checkout_session, read_write_type, opts}, from, %{:topology => topology, :waiting_pids => waiting} = state) do
+  def handle_call({:checkout_session, read_write_type, opts}, {owner, _tag} = from, %{:topology => topology, :waiting_pids => waiting} = state) do
     opts = merge_read_preferences(read_write_type, opts, state.opts)
 
     case TopologyDescription.select_servers(topology, read_write_type, opts) do
@@ -432,7 +432,7 @@ defmodule Mongo.Topology do
         with {:ok, connection} <- get_connection(address, state),
              wire_version <- wire_version(address, topology),
              {server_session, new_state} <- checkout_server_session(state),
-             {:ok, session} <- Session.start_link(self(), connection, address, server_session, wire_version, opts) do
+             {:ok, session} <- Session.start_link(self(), connection, address, server_session, wire_version, opts, owner) do
           {:reply, {:ok, session}, new_state}
         else
           ## in case of an error, just return the error

@@ -486,4 +486,113 @@ defmodule Mongo.SessionTest do
     assert %{:inserted_count => 3, :matched_count => 6, :deleted_count => 3} == Map.take(result, [:inserted_count, :matched_count, :deleted_count])
     assert {:ok, 0} == Mongo.count(top, coll, %{})
   end
+
+  @tag :mongo_3_6
+  test "a session is ended and its cursor is closed when its process is killed", %{top: top} do
+    coll = unique_collection()
+    Mongo.delete_many(top, coll, %{})
+    assert {:ok, _} = Mongo.insert_many(top, coll, Enum.map(1..10, fn n -> %{n: n} end))
+
+    owner = spawn_owner(fn me -> send(me, {:stream, Mongo.find(top, coll, %{}, batch_size: 2)}) end)
+    assert_receive {:stream, %Mongo.Stream{cursor: cursor, session: {:own, session}}}
+    assert :ok = kill_owner(owner, session)
+
+    ## CursorNotFound
+    assert {:error, %Mongo.Error{code: 43}} = Mongo.command(top, getMore: %BSON.LongNumber{value: cursor}, collection: coll)
+  end
+
+  @tag :mongo_4_2
+  @tag :rs_required
+  test "a transaction is aborted when its process is killed", %{top: top} do
+    coll = unique_collection()
+    Mongo.delete_many(top, coll, %{})
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{name: "Greta"})
+
+    owner =
+      spawn_owner(fn me ->
+        {:ok, session} = Session.start_session(top, :write, [])
+        :ok = Session.start_transaction(session)
+        {:ok, _} = Mongo.update_one(top, coll, %{name: "Greta"}, %{"$set": %{kind: "cat"}}, session: session)
+        send(me, {:session, session})
+      end)
+
+    assert_receive {:session, session}
+    assert :ok = kill_owner(owner, session)
+
+    ## the document is no longer locked by the transaction, and the update of the transaction is gone
+    assert {:ok, %Mongo.UpdateResult{modified_count: 1}} = Mongo.update_one(top, coll, %{name: "Greta"}, %{"$set": %{age: 3}})
+    assert %{"name" => "Greta", "age" => 3} = doc = Mongo.find_one(top, coll, %{name: "Greta"})
+    refute Map.has_key?(doc, "kind")
+  end
+
+  @tag :mongo_3_6
+  test "a running write is stopped when its process is killed", %{top: top} do
+    coll = unique_collection()
+    Mongo.delete_many(top, coll, %{})
+    assert {:ok, _} = Mongo.insert_many(top, coll, Enum.map(1..200, fn n -> %{n: n} end))
+    ## the write keeps a connection busy, so its progress is watched over a second connection
+    assert {:ok, observer} = Mongo.TestConnection.connect()
+    count = fn -> Mongo.count_documents!(observer, coll, %{seen: true}) end
+
+    owner =
+      spawn_owner(fn me ->
+        {:ok, session} = Session.start_session(top, :write, [])
+        send(me, {:session, session})
+        ## takes twenty seconds, because each document waits 100 ms
+        Mongo.update_many(top, coll, %{"$where": "sleep(100) || true"}, %{"$set": %{seen: true}}, session: session)
+      end)
+
+    assert_receive {:session, session}
+    ## waits until the write has changed a document
+    assert Enum.any?(1..50, fn _ ->
+             Process.sleep(100)
+             count.() > 0
+           end)
+
+    assert :ok = kill_owner(owner, session)
+
+    Process.sleep(500)
+    seen = count.()
+    Process.sleep(500)
+    assert seen < 200
+    assert seen == count.()
+  end
+
+  @tag :mongo_3_6
+  test "a session of a killed process ends without its connection pool, and the topology stays alive" do
+    assert {:ok, top} = Mongo.TestConnection.connect()
+
+    owner =
+      spawn_owner(fn me ->
+        {:ok, session} = Session.start_session(top, :write, [])
+        send(me, {:session, session})
+      end)
+
+    assert_receive {:session, session}
+    assert :ok = session |> Session.connection() |> GenServer.stop()
+    assert :ok = kill_owner(owner, session)
+    assert Process.alive?(top)
+  end
+
+  ## starts a process that calls the function and then waits to be killed
+  defp spawn_owner(fun) do
+    me = self()
+
+    spawn(fn ->
+      fun.(me)
+      Process.sleep(:infinity)
+    end)
+  end
+
+  ## kills the process and waits until its session has ended
+  defp kill_owner(owner, session) do
+    ref = Process.monitor(session)
+    Process.exit(owner, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, ^session, _reason} -> :ok
+    after
+      5_000 -> :still_alive
+    end
+  end
 end

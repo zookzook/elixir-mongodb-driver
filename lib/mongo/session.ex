@@ -87,6 +87,17 @@ defmodule Mongo.Session do
         {:ok, [id1, id2, id3]}
       end, w: 1)
 
+  ## Sessions and processes
+
+  A session belongs to the process that started it. The driver watches this process: when it exits without ending the
+  session, the driver ends the session itself. It stops the commands of the session that are still running on the
+  server, closes its cursors and aborts its transaction.
+
+  For this reason a session should not be handed to another process, and neither should a stream returned by
+  `Mongo.find/4`, `Mongo.aggregate/4` or `Mongo.watch_collection/5`, because a stream uses the session of the process
+  that created it. A stream that is read in another process stops working as soon as the process that created it exits.
+  Create the stream in the process that reads it.
+
   """
 
   require Logger
@@ -112,6 +123,7 @@ defmodule Mongo.Session do
   # * `causal_consistency` true or false
   # * `wire_version` current wire version to check if transactions are possible
   # * `recovery_token` tracked recovery token from response in a sharded transaction
+  # * `owner_monitor` the monitor of the process that started the session
   defstruct topology: nil,
             conn: nil,
             address: nil,
@@ -121,14 +133,15 @@ defmodule Mongo.Session do
             operation_time: nil,
             wire_version: 0,
             state: :no_transaction,
+            owner_monitor: nil,
             opts: []
 
   @doc """
   Start the generic state machine.
   """
   # @spec start_link(GenServer.server, ServerSession.t, atom, integer, keyword()) :: {:ok, Session.t} | :ignore | {:error, term()}
-  def start_link(topology, conn, address, server_session, wire_version, opts) do
-    {:ok, spawn_link(__MODULE__, :init, [topology, conn, address, server_session, wire_version, opts])}
+  def start_link(topology, conn, address, server_session, wire_version, opts, owner \\ nil) do
+    {:ok, spawn_link(__MODULE__, :init, [topology, conn, address, server_session, wire_version, opts, owner])}
   end
 
   @doc """
@@ -399,7 +412,7 @@ defmodule Mongo.Session do
     send(pid, {:cast, arguments})
   end
 
-  def init(topology, conn, address, server_session, wire_version, opts) do
+  def init(topology, conn, address, server_session, wire_version, opts, owner) do
     ## in case of `:retryable_writes` we need to inc the transaction id
     server_session =
       case opts[:retryable_writes] do
@@ -416,6 +429,7 @@ defmodule Mongo.Session do
       recovery_token: nil,
       causal_consistency: Keyword.get(opts, :causal_consistency, false),
       state: :no_transaction,
+      owner_monitor: owner && Process.monitor(owner),
       opts: opts
     }
 
@@ -425,7 +439,7 @@ defmodule Mongo.Session do
   defp loop(nil) do
   end
 
-  defp loop(%Session{state: state} = data) do
+  defp loop(%Session{state: state, owner_monitor: owner_monitor} = data) do
     receive do
       {:call, from, cmd} ->
         handle_call_event(cmd, state, data)
@@ -435,9 +449,34 @@ defmodule Mongo.Session do
       {:cast, cmd} ->
         loop(handle_cast_event(cmd, state, data))
 
+      {:DOWN, ^owner_monitor, :process, _pid, _reason} ->
+        end_abandoned_session(state, data)
+
       _other ->
         loop(nil)
     end
+  end
+
+  ##
+  # The process that started the session has exited without ending it. What it started may still be running on the
+  # server, so the session is killed there first: that stops its commands and closes its cursors. A transaction is
+  # aborted afterwards, because mongos keeps a killed transaction open until it is told to abort it.
+  #
+  # The server session is reused only if it was killed, otherwise a command of the old owner could still be running in it.
+  #
+  defp end_abandoned_session(state, %Session{topology: topology, server_session: server_session} = data) do
+    result = run_kill_command(data)
+
+    if state == :transaction_in_progress do
+      run_abort_command(data)
+    end
+
+    with {:ok, _doc} <- result do
+      Topology.checkin_session(topology, server_session)
+    end
+  catch
+    ## the connection pool has stopped: the session ends, but it must not take the topology down with it
+    :exit, _reason -> :ok
   end
 
   defp handle_call_result({:keep_state_and_data, result}, data, from) do
@@ -677,6 +716,13 @@ defmodule Mongo.Session do
     _doc = Mongo.exec_command(conn, cmd, database: "admin")
 
     :ok
+  end
+
+  ##
+  # Run the kill sessions command.
+  #
+  defp run_kill_command(%Session{conn: conn, server_session: %ServerSession{session_id: id}}) do
+    Mongo.exec_command(conn, [killSessions: [%{id: id}]], database: "admin")
   end
 
   ##
