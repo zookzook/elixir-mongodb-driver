@@ -2,6 +2,9 @@ defmodule Mongo.Stream do
   @moduledoc """
     This module provides a stream implementation that automatically checks out a session when the stream is started and an Enumerable
     protocol that checks it back in when the stream has been consumed.
+
+    The session belongs to the process that created the stream, and it is ended when this process exits. Create the stream
+    in the process that reads it, see "Sessions and processes" in `Mongo.Session`.
   """
 
   alias Mongo.Session
