@@ -12,6 +12,13 @@ defmodule BSON.Encoder do
   # being copied into the document, and into each enclosing document.
   @large_leaf 65_536
 
+  # Nested documents this large are kept as separate iodata parts instead of
+  # being copied into their parent. Copying them into one binary that keeps
+  # growing (such as the documents array of an insert) makes the process
+  # allocate and promote large off-heap binaries, which triggers full garbage
+  # collections that copy everything the calling process holds.
+  @large_doc 256
+
   def document(doc), do: wrap(body(doc))
 
   def encode(value) when is_binary(value), do: [<<byte_size(value) + 1::int32()>>, value, 0x00]
@@ -156,6 +163,9 @@ defmodule BSON.Encoder do
   defp put(acc, key, value) when is_atom(value), do: put(acc, key, Atom.to_string(value))
 
   defp put(_acc, _key, value), do: raise(Mongo.Error.exception("invalid document: #{inspect(value)}"))
+
+  defp put_doc(acc, type, key, body) when is_binary(body) and byte_size(body) >= @large_doc,
+    do: [[<<acc::binary, type, key::binary, 0x00, byte_size(body) + 4::int32()>>, body], <<>>]
 
   defp put_doc(acc, type, key, body) when is_binary(body),
     do: <<acc::binary, type, key::binary, 0x00, byte_size(body) + 4::int32(), body::binary>>

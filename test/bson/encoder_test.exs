@@ -51,4 +51,14 @@ defmodule BSON.EncoderTest do
   test "an array holding a tuple raises FunctionClauseError" do
     assert_raise FunctionClauseError, fn -> BSON.encode(%{"a" => [self(), {1, 2}]}) end
   end
+
+  test "encodes nested documents of 256 bytes or more, in documents and arrays" do
+    small = %{"t" => "s"}
+    large = %{"t" => :binary.copy("l", 300), "n" => %{"u" => :binary.copy("m", 260)}}
+    doc = %{"a" => [small, large, large, small], "d" => large, "k" => [x: large, y: 1]}
+    bin = doc |> BSON.encode() |> IO.iodata_to_binary()
+    assert <<size::little-32, _::binary>> = bin
+    assert size == byte_size(bin)
+    assert %{"a" => [^small, ^large, ^large, ^small], "d" => ^large, "k" => %{"x" => ^large, "y" => 1}} = BSON.decode(bin)
+  end
 end
