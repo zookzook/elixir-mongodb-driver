@@ -1,40 +1,53 @@
 # Encoder benchmark for BSON.Encoder and Mongo.insert_many/4.
 #
-#   mix run bench/encoder.exs <label> <shape> <runs> <out.tsv>
+#   mix run bench/encoder.exs <label> <runs> <out.tsv> [case ...]
 #
-# shape: one_string | typical | many_fields | card_stack. Needs a MongoDB
-# replica set at MONGO_URL (default: a local 3-node set rs0 on 27017-27019).
+# Runs every case in EncBench.Cases (or only the named ones) and appends one
+# tab-separated row per run to out.tsv:
+#
+#   label  case  doc_bytes  docs  per_call  kind  run  ms
+#
+# kind is "encode" (BSON.Encoder alone, as Mongo.Messages encodes an insert) or
+# "insert_many" (Mongo.insert_many/4, w: 1). Each run starts in a fresh process
+# that builds its own documents, so no run inherits another's heap.
+# Needs a replica set at MONGO_URL (default: a local 3-node set rs0 on
+# 27017-27019); drops and refills the collection encoder_bench.
 # bench/compare.sh runs it for two commits in turns and prints medians.
 
-defmodule EncBench.Fixtures do
+defmodule EncBench.Docs do
   @moduledoc """
-  Deterministic document shapes. Every document encodes to exactly 512 BSON
-  bytes once the driver adds its `_id`.
+  Deterministic documents of a given shape and approximate encoded size.
 
-    * `:one_string` - an integer and one padding string (2 fields + _id)
-    * `:typical`    - 16 mixed fields: strings, ints, float, bool, datetime,
-                      a nested map and a short array, like an app record
-    * `:many_fields`- 40 small integer and short string fields
-    * `:card_stack` - modelled on a real lesson-plan document (median about
-                      3.3 KB): ~20 top-level fields, 2-6 cards each with a
-                      nested attributes map and an HTML string, a nested
-                      rich-text tree 5 levels deep, ObjectIds and datetimes.
-                      Sizes vary by document; it is not padded to 512 bytes.
+    * `:flat`   - one integer and one padding string
+    * `:fields` - 16 mixed fields (strings, ints, float, bool, datetimes, a
+                  small map and arrays) plus padding, like an app record
+    * `:wide`   - 40 small integer and string fields plus padding
+    * `:nested` - modelled on a lesson plan: about 20 top-level fields and
+                  cards, each with nested attributes, an HTML string and a
+                  rich-text tree several levels deep. It grows by adding cards.
+
+  The padded shapes are exactly `bytes` long once the driver adds `_id`; a
+  nested document is the smallest number of cards that reaches `bytes`.
   """
-  @target 512
 
-  def docs(shape, n), do: Enum.map(1..n, &doc(shape, &1))
-
-  def doc(:card_stack, i), do: card_stack(i)
-
-  def doc(shape, i) do
-    base = base(shape, i)
-    pad_to(base, @target)
+  def generator(:nested, bytes) do
+    cards = Enum.find(1..1000, &(size(nested(1, &1)) >= bytes))
+    &nested(&1, cards)
   end
 
-  defp base(:one_string, i), do: %{"i" => i, "pad" => ""}
+  def generator(shape, bytes), do: &pad_to(base(shape, &1), bytes)
 
-  defp base(:typical, i) do
+  def size(doc), do: doc |> Map.put("_id", BSON.ObjectId.new(1, 1, 1, 1)) |> BSON.encode() |> IO.iodata_length()
+
+  defp pad_to(doc, bytes) do
+    missing = bytes - size(doc)
+    if missing < 0, do: raise(ArgumentError, "#{inspect(doc)} is larger than #{bytes} bytes")
+    Map.put(doc, "pad", String.duplicate("x", missing))
+  end
+
+  defp base(:flat, i), do: %{"i" => i, "pad" => ""}
+
+  defp base(:fields, i) do
     %{
       "user_id" => i,
       "org_id" => rem(i, 97),
@@ -55,10 +68,8 @@ defmodule EncBench.Fixtures do
     }
   end
 
-  defp base(:many_fields, i) do
-    Map.new(1..39, fn k ->
-      if rem(k, 2) == 0, do: {"f#{k}", i + k}, else: {"s#{k}", "v#{k}"}
-    end)
+  defp base(:wide, i) do
+    Map.new(1..39, fn k -> if rem(k, 2) == 0, do: {"f#{k}", i + k}, else: {"s#{k}", "v#{k}"} end)
     |> Map.put("pad", "")
   end
 
@@ -66,7 +77,6 @@ defmodule EncBench.Fixtures do
 
   defp words(i, n), do: Enum.map_join(0..(n - 1), " ", fn k -> Enum.at(@words, rem(i * 7 + k * 3, length(@words))) end)
   defp hex24(i, salt), do: :crypto.hash(:md5, <<i::32, salt::32>>) |> Base.encode16(case: :lower) |> binary_part(0, 24)
-  defp oid(i, salt), do: %BSON.ObjectId{value: :crypto.hash(:md5, <<i::32, salt::32>>) |> binary_part(0, 12)}
   defp at(i, s), do: DateTime.from_unix!(1_765_000_000 + i * 13 + s, :second) |> DateTime.truncate(:millisecond) |> then(&%{&1 | microsecond: {0, 3}})
 
   defp html(i, k) do
@@ -76,8 +86,7 @@ defmodule EncBench.Fixtures do
   end
 
   defp attachment(i, k) do
-    %{"icon" => nil, "id" => hex24(i, 900 + k), "isWriteable" => nil, "mimetype" => nil, "size" => nil,
-      "title" => words(i + k, 5), "type" => "link", "url" => "https://docs.example.com/d/" <> hex24(i, 950 + k) <> "/edit"}
+    %{"icon" => nil, "id" => hex24(i, 900 + k), "isWriteable" => nil, "mimetype" => nil, "size" => nil, "title" => words(i + k, 5), "type" => "link", "url" => "https://docs.example.com/d/" <> hex24(i, 950 + k) <> "/edit"}
   end
 
   defp card(i, k) do
@@ -110,8 +119,7 @@ defmodule EncBench.Fixtures do
     }
   end
 
-  defp card_stack(i) do
-    n = :erlang.phash2({i, :n}, 6) + 1 + div(:erlang.phash2({i, :m}, 100), 85) * 6
+  defp nested(i, n) do
     %{
       "_revisedBySessionId" => hex24(i, 1),
       "_revisedByUserId" => hex24(i, 2),
@@ -125,7 +133,7 @@ defmodule EncBench.Fixtures do
       "planbookId" => hex24(i, 6),
       "proseMirror" => %{
         "articulatedState" => ~s({"bunchIds":[") <> hex24(i, 7) <> ~s("],"signedCounts":[) <> Integer.to_string(rem(i, 90)) <> "]}",
-        "json" => %{"content" => Enum.map(0..(rem(n, 3)), &prose(i, &1)), "type" => "doc"}
+        "json" => %{"content" => Enum.map(0..rem(n, 3), &prose(i, &1)), "type" => "doc"}
       },
       "schemaVersion" => 2,
       "title" => words(i, 4),
@@ -135,52 +143,59 @@ defmodule EncBench.Fixtures do
       "usedAs" => "lesson",
       "version" => rem(i, 9),
       "versionNarrative" => %{
-        "actionId" => hex24(i, 8), "actionName" => "LESSON_UNIFIED_UPDATE", "description" => "Edited 1 card, adding 11 words.",
-        "title" => "Edited Lesson", "titleForAnalytics" => "Lesson - Edit Cards", "updatedAt" => at(i, 59), "userId" => hex24(i, 2)
+        "actionId" => hex24(i, 8),
+        "actionName" => "LESSON_UNIFIED_UPDATE",
+        "description" => "Edited 1 card, adding 11 words.",
+        "title" => "Edited Lesson",
+        "titleForAnalytics" => "Lesson - Edit Cards",
+        "updatedAt" => at(i, 59),
+        "userId" => hex24(i, 2)
       }
     }
   end
+end
 
-  def card_stack_sizes(n), do: Enum.map(1..n, &(card_stack(&1) |> Map.put("_id", oid(&1, 0)) |> BSON.encode() |> IO.iodata_length()))
-
-  defp size(doc), do: doc |> Map.put("_id", BSON.ObjectId.new(1, 1, 1, 1)) |> BSON.encode() |> IO.iodata_length()
-
-  defp pad_to(doc, target) do
-    missing = target - size(doc)
-    if missing < 0, do: raise("#{inspect(doc)} is larger than #{target} bytes")
-    doc = Map.put(doc, "pad", String.duplicate("x", missing))
-    ^target = size(doc)
-    doc
+defmodule EncBench.Cases do
+  @moduledoc """
+  {name, shape, doc bytes, docs, docs per insert_many call}. Batches stay
+  under MongoDB's 48 MB message limit.
+  """
+  def all do
+    [
+      # 512-byte documents: the size in the original report.
+      {"flat_512", :flat, 512, 100_000, [1_000, 10_000]},
+      {"fields_512", :fields, 512, 100_000, [1_000, 10_000]},
+      {"wide_512", :wide, 512, 100_000, [1_000, 10_000]},
+      # Same 6 KB, flat or nested, at growing docs per call.
+      {"flat_6k", :flat, 6_000, 16_000, [100, 1_000, 4_000]},
+      {"nested_6k", :nested, 6_000, 16_000, [100, 1_000, 4_000]},
+      # Nested documents of growing size, about 40 MB of documents each.
+      {"nested_2k", :nested, 2_000, 20_000, [1_000]},
+      {"nested_12k", :nested, 12_000, 3_300, [1_000]},
+      {"nested_25k", :nested, 25_000, 1_600, [600]}
+    ]
   end
 end
 
-[variant, shape, runs, out] = System.argv()
-shape = String.to_atom(shape)
+[label, runs, out | names] = System.argv()
 runs = String.to_integer(runs)
-# Card stacks average about 5 KB, so fewer of them, and batches that stay under
-# MongoDB's 48 MB message limit.
-{total, batch_sizes} = if shape == :card_stack, do: {30_000, [1_000, 5_000]}, else: {100_000, [1_000, 10_000, 50_000]}
+cases = if names == [], do: EncBench.Cases.all(), else: Enum.filter(EncBench.Cases.all(), &(elem(&1, 0) in names))
 url = System.get_env("MONGO_URL", "mongodb://127.0.0.1:27017,127.0.0.1:27018,127.0.0.1:27019/bench?replicaSet=rs0")
+coll = "encoder_bench"
 
 {:ok, conn} = Mongo.start_link(url: url, pool_size: 1)
-Process.sleep(2000)
+%{"version" => mongodb} = Mongo.command!(conn, buildInfo: 1)
 file = File.open!(out, [:append])
+header = "# #{label}: OTP #{System.otp_release()}, Elixir #{System.version()}, MongoDB #{mongodb}, #{System.schedulers_online()} schedulers"
+IO.puts(file, header)
+IO.puts(header)
 
-# The benchmark drops and refills this collection, so it uses a name of its own.
-coll = "encoder_bench"
-# Code 26 is "collection not found", which older servers return when dropping one that doesn't exist.
+# Code 26 is "namespace not found", which servers before 7.0 return for a missing collection.
 reset = fn ->
   case Mongo.drop_collection(conn, coll, w: 1) do
     :ok -> :ok
     {:error, %Mongo.Error{code: 26}} -> :ok
   end
-end
-
-# One tab-separated line per run: label, shape, kind, batch, run, ms.
-record = fn kind, batch, run, us ->
-  line = Enum.join([variant, shape, kind, batch, run, Float.round(us / 1000, 1)], "\t")
-  IO.puts(file, line)
-  IO.puts(line)
 end
 
 measure = fn prepare, work ->
@@ -193,27 +208,27 @@ measure = fn prepare, work ->
   |> Task.await(:infinity)
 end
 
-# Encoder only: the insert command for each chunk, encoded and measured exactly
-# as Mongo.Messages.encode/2 does before it is written to the socket.
-encode_prepare = fn batch ->
-  fn -> EncBench.Fixtures.docs(shape, total) |> Enum.map(&Map.put(&1, "_id", Mongo.object_id())) |> Enum.chunk_every(batch) end
-end
-encode_work = fn chunks ->
-  Enum.each(chunks, fn c -> [insert: coll, documents: c, writeConcern: %{w: 1}] |> BSON.Encoder.document() |> IO.iodata_length() end)
-end
+kinds = [
+  {"encode", fn chunks -> Enum.each(chunks, &([insert: coll, documents: &1, writeConcern: %{w: 1}] |> BSON.Encoder.document() |> IO.iodata_length())) end},
+  {"insert_many", fn chunks -> Enum.each(chunks, &Mongo.insert_many!(conn, coll, &1, w: 1)) end}
+]
 
-# End to end: Mongo.insert_many/4 per chunk, w: 1.
-insert_prepare = fn batch -> fn -> EncBench.Fixtures.docs(shape, total) |> Enum.chunk_every(batch) end end
-insert_work = fn chunks -> Enum.each(chunks, &Mongo.insert_many!(conn, coll, &1, w: 1)) end
+for {name, shape, bytes, docs, per_calls} <- cases, per_call <- per_calls, {kind, work} <- kinds do
+  gen = EncBench.Docs.generator(shape, bytes)
+  doc_bytes = div(Enum.sum(Enum.map(1..100, &EncBench.Docs.size(gen.(&1)))), 100)
+  # insert_many adds the _id itself; the encode kind adds it as insert_many would.
+  add_id = if kind == "encode", do: &Map.put(&1, "_id", Mongo.object_id()), else: & &1
+  prepare = fn -> 1..docs |> Enum.map(&add_id.(gen.(&1))) |> Enum.chunk_every(per_call) end
 
-for batch <- batch_sizes do
-  measure.(encode_prepare.(batch), encode_work)
-  for run <- 1..runs, do: record.("encode", batch, run, measure.(encode_prepare.(batch), encode_work))
-
-  reset.()
-  measure.(insert_prepare.(batch), insert_work)
-  for run <- 1..runs do
+  # One unrecorded warm-up run, then the measured ones, each on an empty collection.
+  for run <- 0..runs do
     reset.()
-    record.("insert_many", batch, run, measure.(insert_prepare.(batch), insert_work))
+    ms = Float.round(measure.(prepare, work) / 1000, 1)
+
+    if run > 0 do
+      line = Enum.join([label, name, doc_bytes, docs, per_call, kind, run, ms], "\t")
+      IO.puts(file, line)
+      IO.puts(line)
+    end
   end
 end
