@@ -3,8 +3,8 @@
 #
 #   bench/compare.sh <base-commit> <pr-commit> [rounds] [runs per round] [case ...]
 #
-# Each round runs every case (see EncBench.Cases in bench/encoder.exs) for the
-# base commit, then for the PR commit, so drift on the machine hits both alike.
+# Each round runs every case (see EncBench.Cases in bench/encoder.exs) for both
+# commits, alternating which goes first, so drift on the machine hits both alike.
 # Needs a replica set at MONGO_URL (see bench/encoder.exs). Every run goes to
 # bench/results.tsv, which is replaced on each invocation.
 set -eu
@@ -19,8 +19,11 @@ for label in base pr; do
   cp "$root/bench/encoder.exs" "$work/$label/encoder_bench.exs"
   (cd "$work/$label" && MIX_ENV=prod mix do deps.get + compile >/dev/null)
 done
+# The side that runs second in a round measured about 5% faster, so each
+# round swaps which side goes first.
 for round in $(seq 1 "$rounds"); do
-  for label in base pr; do
+  order=$([ $((round % 2)) = 1 ] && echo "base pr" || echo "pr base")
+  for label in $order; do
     (cd "$work/$label" && MIX_ENV=prod mix run encoder_bench.exs "$label" "$runs" "$out" "$@" </dev/null)
   done
 done
