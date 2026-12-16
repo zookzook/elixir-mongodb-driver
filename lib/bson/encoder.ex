@@ -8,9 +8,12 @@ defmodule BSON.Encoder do
 
   @unix_epoch_days 719_528
 
-  # Strings and binaries this large are kept as separate iodata parts instead of
-  # being copied into the document, and into each enclosing document.
-  @large_leaf 65_536
+  # Strings and binaries larger than the VM's 64-byte heap binaries are
+  # reference-counted, so they are kept as separate iodata parts (a reference,
+  # as upstream does) instead of being copied into the document. Copying them
+  # made documents with long strings, such as one 6 KB string, encode about 2x
+  # slower than upstream.
+  @large_leaf 65
 
   # Nested documents this large are kept as separate iodata parts instead of
   # being copied into their parent. Copying them into one binary that keeps
