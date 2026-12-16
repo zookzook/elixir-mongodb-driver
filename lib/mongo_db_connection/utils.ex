@@ -17,7 +17,7 @@ defmodule Mongo.MongoDBConnection.Utils do
     Sends a request id and waits for the response with the same id
   """
   def post_request(op, id, state) do
-    with :ok <- send_data(encode(id, op), state),
+    with :ok <- encode_and_send(op, id, state),
          {:ok, ^id, response} <- recv_data(nil, "", state) do
       get_doc(response)
     end
@@ -25,6 +25,24 @@ defmodule Mongo.MongoDBConnection.Utils do
     error ->
       Logger.error("Unable to send request to database because of #{inspect(error)}")
       {:error, error, state}
+  end
+
+  # Encoding a request builds its documents as binaries, which live outside the
+  # process heap until the request is sent. With the default binary heap limit,
+  # a large insert fills it again and again, and each time the calling process
+  # runs a full garbage collection that copies everything it holds. A higher
+  # minimum for the duration of the encode and send avoids that; the old value
+  # is restored right after.
+  @encode_bin_vheap 1_000_000
+
+  defp encode_and_send(op, id, state) do
+    old = Process.flag(:min_bin_vheap_size, @encode_bin_vheap)
+
+    try do
+      send_data(encode(id, op), state)
+    after
+      Process.flag(:min_bin_vheap_size, old)
+    end
   end
 
   @doc """
