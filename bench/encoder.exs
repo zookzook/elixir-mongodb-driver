@@ -166,6 +166,16 @@ url = System.get_env("MONGO_URL", "mongodb://127.0.0.1:27017,127.0.0.1:27018,127
 Process.sleep(2000)
 file = File.open!(out, [:append])
 
+# The benchmark drops and refills this collection, so it uses a name of its own.
+coll = "encoder_bench"
+# Code 26 is "collection not found", which older servers return when dropping one that doesn't exist.
+reset = fn ->
+  case Mongo.drop_collection(conn, coll, w: 1) do
+    :ok -> :ok
+    {:error, %Mongo.Error{code: 26}} -> :ok
+  end
+end
+
 # One tab-separated line per run: label, shape, kind, batch, run, ms.
 record = fn kind, batch, run, us ->
   line = Enum.join([variant, shape, kind, batch, run, Float.round(us / 1000, 1)], "\t")
@@ -189,21 +199,21 @@ encode_prepare = fn batch ->
   fn -> EncBench.Fixtures.docs(shape, total) |> Enum.map(&Map.put(&1, "_id", Mongo.object_id())) |> Enum.chunk_every(batch) end
 end
 encode_work = fn chunks ->
-  Enum.each(chunks, fn c -> [insert: "bench", documents: c, writeConcern: %{w: 1}] |> BSON.Encoder.document() |> IO.iodata_length() end)
+  Enum.each(chunks, fn c -> [insert: coll, documents: c, writeConcern: %{w: 1}] |> BSON.Encoder.document() |> IO.iodata_length() end)
 end
 
 # End to end: Mongo.insert_many/4 per chunk, w: 1.
 insert_prepare = fn batch -> fn -> EncBench.Fixtures.docs(shape, total) |> Enum.chunk_every(batch) end end
-insert_work = fn chunks -> Enum.each(chunks, &Mongo.insert_many!(conn, "bench", &1, w: 1)) end
+insert_work = fn chunks -> Enum.each(chunks, &Mongo.insert_many!(conn, coll, &1, w: 1)) end
 
 for batch <- batch_sizes do
   measure.(encode_prepare.(batch), encode_work)
   for run <- 1..runs, do: record.("encode", batch, run, measure.(encode_prepare.(batch), encode_work))
 
-  Mongo.drop_collection(conn, "bench", w: 1)
+  reset.()
   measure.(insert_prepare.(batch), insert_work)
   for run <- 1..runs do
-    Mongo.drop_collection(conn, "bench", w: 1)
+    reset.()
     record.("insert_many", batch, run, measure.(insert_prepare.(batch), insert_work))
   end
 end

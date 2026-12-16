@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Benchmarks two commits of this repo in turns and prints medians.
 # Usage: bench/compare.sh <base-commit> <pr-commit> [rounds] [runs per round]
-# Needs MongoDB at MONGO_URL (see bench/encoder.exs). Writes bench/results.tsv.
+# Needs MongoDB at MONGO_URL (see bench/encoder.exs). Writes bench/results.tsv, replacing any earlier results.
 set -eu
 base=$1; pr=$2; rounds=${3:-2}; runs=${4:-3}
 root=$(git rev-parse --show-toplevel); out=$root/bench/results.tsv; work=$(mktemp -d)
+: >"$out"
 for label in base pr; do
   ref=$([ "$label" = base ] && echo "$base" || echo "$pr")
   git -C "$root" worktree add -q "$work/$label" "$ref"
