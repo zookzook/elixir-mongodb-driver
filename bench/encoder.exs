@@ -1,6 +1,6 @@
 # Encoder benchmark for BSON.Encoder and Mongo.insert_many/4.
 #
-#   mix run bench/encoder.exs <label> <shape> <runs> <out.jsonl>
+#   mix run bench/encoder.exs <label> <shape> <runs> <out.tsv>
 #
 # shape: one_string | typical | many_fields | card_stack. Needs a MongoDB
 # replica set at MONGO_URL (default: a local 3-node set rs0 on 27017-27019).
@@ -166,8 +166,9 @@ url = System.get_env("MONGO_URL", "mongodb://127.0.0.1:27017,127.0.0.1:27018,127
 Process.sleep(2000)
 file = File.open!(out, [:append])
 
+# One tab-separated line per run: label, shape, kind, batch, run, ms.
 record = fn kind, batch, run, us ->
-  line = ~s({"variant":"#{variant}","shape":"#{shape}","kind":"#{kind}","batch":#{batch},"run":#{run},"ms":#{Float.round(us / 1000, 1)}})
+  line = Enum.join([variant, shape, kind, batch, run, Float.round(us / 1000, 1)], "\t")
   IO.puts(file, line)
   IO.puts(line)
 end

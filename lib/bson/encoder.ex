@@ -87,12 +87,8 @@ defmodule BSON.Encoder do
     end
   end
 
-  defp put(acc, key, value) when is_binary(value) do
-    case byte_size(value) do
-      size when size < @large_leaf -> <<acc::binary, @type_string, key::binary, 0x00, size + 1::int32(), value::binary, 0x00>>
-      size -> [[<<acc::binary, @type_string, key::binary, 0x00, size + 1::int32()>>, value], <<0x00>>]
-    end
-  end
+  defp put(acc, key, value) when is_binary(value),
+    do: attach(<<acc::binary, @type_string, key::binary, 0x00, byte_size(value) + 1::int32()>>, value, <<0x00>>, @large_leaf)
 
   defp put(acc, key, value) when is_int32(value), do: <<acc::binary, @type_int32, key::binary, 0x00, value::int32()>>
   defp put(acc, key, value) when is_float(value), do: <<acc::binary, @type_float, key::binary, 0x00, value::little-float64()>>
@@ -123,14 +119,13 @@ defmodule BSON.Encoder do
   defp put(acc, key, %BSON.Binary{binary: binary, subtype: :binary_old}) do
     binary = IO.iodata_to_binary(binary)
     size = byte_size(binary)
-    header = <<acc::binary, @type_binary, key::binary, 0x00, size + 4::int32(), 0x02, size::int32()>>
-    put_binary(header, binary)
+    attach(<<acc::binary, @type_binary, key::binary, 0x00, size + 4::int32(), 0x02, size::int32()>>, binary, <<>>, @large_leaf)
   end
 
   defp put(acc, key, %BSON.Binary{binary: binary, subtype: subtype}) do
     subtype = subtype(subtype)
     binary = IO.iodata_to_binary(binary)
-    put_binary(<<acc::binary, @type_binary, key::binary, 0x00, byte_size(binary)::int32(), subtype>>, binary)
+    attach(<<acc::binary, @type_binary, key::binary, 0x00, byte_size(binary)::int32(), subtype>>, binary, <<>>, @large_leaf)
   end
 
   defp put(acc, key, %BSON.Regex{pattern: pattern, options: options}),
@@ -164,17 +159,17 @@ defmodule BSON.Encoder do
 
   defp put(_acc, _key, value), do: raise(Mongo.Error.exception("invalid document: #{inspect(value)}"))
 
-  defp put_doc(acc, type, key, body) when is_binary(body) and byte_size(body) >= @large_doc,
-    do: [[<<acc::binary, type, key::binary, 0x00, byte_size(body) + 4::int32()>>, body], <<>>]
-
   defp put_doc(acc, type, key, body) when is_binary(body),
-    do: <<acc::binary, type, key::binary, 0x00, byte_size(body) + 4::int32(), body::binary>>
+    do: attach(<<acc::binary, type, key::binary, 0x00, byte_size(body) + 4::int32()>>, body, <<>>, @large_doc)
 
   defp put_doc(acc, type, key, [prefix, tail] = body),
     do: [[<<acc::binary, type, key::binary, 0x00, IO.iodata_length(body) + 4::int32()>> | prefix], tail]
 
-  defp put_binary(header, binary) when byte_size(binary) >= @large_leaf, do: [[header, binary], <<>>]
-  defp put_binary(header, binary), do: <<header::binary, binary::binary>>
+  # header <> part <> trailer. A part of min bytes or more is kept as its own
+  # iodata element rather than copied: the result is then [prefix, tail], with
+  # trailer as the tail that later fields are appended to.
+  defp attach(header, part, trailer, min) when byte_size(part) >= min, do: [[header, part], trailer]
+  defp attach(header, part, trailer, _min), do: <<header::binary, part::binary, trailer::binary>>
 
   # Like upstream, a list holding a tuple, or an improper list, raises
   # FunctionClauseError before any element is encoded.
