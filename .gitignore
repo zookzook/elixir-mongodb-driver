@@ -32,3 +32,5 @@ mongodb_driver-*.tar
 data/
 plt_core_path/*.plt
 **/stream_data/
+# Output of bench/compare.sh
+/bench/results.tsv

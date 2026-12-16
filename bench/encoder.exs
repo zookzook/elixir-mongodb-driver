@@ -183,6 +183,11 @@ cases = if names == [], do: EncBench.Cases.all(), else: Enum.filter(EncBench.Cas
 url = System.get_env("MONGO_URL", "mongodb://127.0.0.1:27017,127.0.0.1:27018,127.0.0.1:27019/bench?replicaSet=rs0")
 coll = "encoder_bench"
 
+# This repo's config/config.exs turns command logging on, and the driver builds
+# each log line, inspecting every document, in the calling process: that would
+# be timed as part of insert_many. Use the driver's default (off) instead.
+Application.put_env(:mongodb_driver, :log, false)
+
 {:ok, conn} = Mongo.start_link(url: url, pool_size: 1)
 %{"version" => mongodb} = Mongo.command!(conn, buildInfo: 1)
 file = File.open!(out, [:append])
