@@ -338,7 +338,7 @@ defmodule Mongo.Repo do
         %{"$limit" => 10}
       ])
   """
-  @callback aggregate(module :: module(), pipeline :: BSON.document(), opts :: Keyword.t()) ::
+  @callback aggregate(module :: module(), pipeline :: [BSON.document()], opts :: Keyword.t()) ::
               list(Mongo.Collection.t()) | {:error, any()}
 
   @doc """
@@ -352,18 +352,18 @@ defmodule Mongo.Repo do
 
       MyApp.Repo.count(Post)
   """
-  @callback count(module :: module(), filter :: BSON.document(), opts :: Keyword.t()) :: {:ok, integer()}
+  @callback count(module :: module(), filter :: BSON.document(), opts :: Keyword.t()) :: Mongo.result(non_neg_integer())
 
   @doc """
   Checks whether there are any documents in the given collection module for the given filter.
 
-  Returns a boolean.
+  Returns a boolean, or `{:error, reason}` if the documents could not be counted.
 
   ## Example
 
       MyApp.Repo.exists?(Post, %{title: title})
   """
-  @callback exists?(module :: module(), filter :: BSON.document(), opts :: Keyword.t()) :: boolean()
+  @callback exists?(module :: module(), filter :: BSON.document(), opts :: Keyword.t()) :: boolean() | {:error, any()}
 
   @doc """
   Applies the updates for the documents in the given collection module and filter.
@@ -376,8 +376,8 @@ defmodule Mongo.Repo do
       MyApp.Repo.update_all(Post, %{}, %{"$set" => %{title: "updated"}})
       MyApp.Repo.update_all(Post, %{title: "old"}, %{"$set" => %{title: "updated"}})
   """
-  @callback update_all(module :: module(), filter :: BSON.document(), update :: BSON.document(), opts :: Keyword.t()) ::
-              {:ok, Mongo.result(Mongo.UpdateResult.t())}
+  @callback update_all(module :: module(), filter :: BSON.document(), update :: [BSON.document()] | BSON.document(), opts :: Keyword.t()) ::
+              Mongo.result(Mongo.UpdateResult.t())
 
   @doc """
   Deletes all documents for the given collection module and filter.
@@ -390,7 +390,7 @@ defmodule Mongo.Repo do
       MyApp.Repo.delete_all(Post, %{title: "todelete"})
   """
   @callback delete_all(module :: module(), filter :: BSON.document(), opts :: Keyword.t()) ::
-              {:ok, Mongo.DeleteResult.t()}
+              Mongo.result(Mongo.DeleteResult.t())
 
   @optional_callbacks fetch: 3, fetch_by: 3
 

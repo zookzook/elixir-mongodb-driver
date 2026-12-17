@@ -3,9 +3,11 @@ defmodule Mongo.InsertOneResult do
   The successful result struct of `Mongo.insert_one/4`. Its fields are:
 
     * `:inserted_id` - The id of the inserted document
+    * `:acknowledged` - Write-concern
   """
 
   @type t :: %__MODULE__{
+          acknowledged: boolean,
           inserted_id: nil | BSON.ObjectId.t()
         }
 
@@ -16,11 +18,13 @@ defmodule Mongo.InsertManyResult do
   @moduledoc """
   The successful result struct of `Mongo.insert_many/4`. Its fields are:
 
-    * `:inserted_ids` - The ids of the inserted documents indexed by their order
+    * `:inserted_ids` - The ids of the inserted documents in the order of the documents
+    * `:acknowledged` - Write-concern
   """
 
   @type t :: %__MODULE__{
-          inserted_ids: %{non_neg_integer => BSON.ObjectId.t()}
+          acknowledged: boolean,
+          inserted_ids: nil | [BSON.ObjectId.t()]
         }
 
   defstruct acknowledged: true, inserted_ids: nil
