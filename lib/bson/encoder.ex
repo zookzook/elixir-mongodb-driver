@@ -25,7 +25,6 @@ defmodule BSON.Encoder do
   def encode(nil), do: <<>>
   def encode(:BSON_min), do: <<>>
   def encode(:BSON_max), do: <<>>
-  def encode(%BSON.JavaScript{code: code, scope: nil}), do: encode(code)
   def encode([]), do: document([])
   def encode([{_, _} | _] = value), do: document(value)
   def encode(value) when is_list(value), do: finish(array(value))
@@ -42,7 +41,7 @@ defmodule BSON.Encoder do
   # A top-level document. A small one stays a list of small heap binaries: an
   # off-heap binary per small document makes a batch of them fill the binary
   # virtual heap, which triggers garbage collections, full ones included. A
-  # larger one is flattened into a few binaries (leaves of 512 bytes or more
+  # larger one is flattened into a few binaries (leaves of more than 512 bytes
   # stay references), so a batch of them, held until it is sent, has few terms
   # for the garbage collector to copy.
   defp finish({iodata, size}) when size >= @flatten, do: :erlang.iolist_to_iovec([<<size + 4::int32()>> | iodata])
@@ -66,19 +65,12 @@ defmodule BSON.Encoder do
   defp fields([{key, _} | _], :binary, _acc, _size, doc) when is_atom(key), do: invalid_doc(doc)
   defp fields([{key, _} | _], :atom, _acc, _size, doc) when is_binary(key), do: invalid_doc(doc)
 
-  defp fields([{key, value} | rest], _state, acc, size, doc) when is_atom(key) do
-    case field(Atom.to_string(key), value) do
-      bin when is_binary(bin) -> fields(rest, :atom, [acc | bin], size + byte_size(bin), doc)
-      {iodata, n} -> fields(rest, :atom, [acc | iodata], size + n, doc)
-    end
-  end
+  defp fields([{key, value} | rest], _state, acc, size, doc) when is_atom(key), do: fields(rest, :atom, acc, size, doc, field(Atom.to_string(key), value))
+  defp fields([{key, value} | rest], _state, acc, size, doc) when is_binary(key), do: fields(rest, :binary, acc, size, doc, field(key, value))
 
-  defp fields([{key, value} | rest], _state, acc, size, doc) when is_binary(key) do
-    case field(key, value) do
-      bin when is_binary(bin) -> fields(rest, :binary, [acc | bin], size + byte_size(bin), doc)
-      {iodata, n} -> fields(rest, :binary, [acc | iodata], size + n, doc)
-    end
-  end
+  # Adds a field, as field/2 returns it, and goes on.
+  defp fields(rest, state, acc, size, doc, bin) when is_binary(bin), do: fields(rest, state, [acc | bin], size + byte_size(bin), doc)
+  defp fields(rest, state, acc, size, doc, {iodata, n}), do: fields(rest, state, [acc | iodata], size + n, doc)
 
   # Like upstream, a list holding a tuple, or an improper list, raises
   # FunctionClauseError before any element is encoded.
@@ -89,12 +81,9 @@ defmodule BSON.Encoder do
 
   defp items([], _ix, acc, size), do: {[acc | <<0x00>>], size + 1}
 
-  defp items([hd | tl], ix, acc, size) do
-    case field(index_key(ix), hd) do
-      bin when is_binary(bin) -> items(tl, ix + 1, [acc | bin], size + byte_size(bin))
-      {iodata, n} -> items(tl, ix + 1, [acc | iodata], size + n)
-    end
-  end
+  defp items([hd | tl], ix, acc, size), do: items(tl, ix + 1, acc, size, field(index_key(ix), hd))
+  defp items(rest, ix, acc, size, bin) when is_binary(bin), do: items(rest, ix, [acc | bin], size + byte_size(bin))
+  defp items(rest, ix, acc, size, {iodata, n}), do: items(rest, ix, [acc | iodata], size + n)
 
   defp index_key(ix) when ix < @index_count, do: elem(@index_keys, ix)
   defp index_key(ix), do: Integer.to_string(ix)
@@ -108,10 +97,7 @@ defmodule BSON.Encoder do
     end
   end
 
-  defp put(key, value) when is_binary(value) and byte_size(key) + byte_size(value) + 7 <= @heap_binary,
-    do: <<@type_string, key::binary, 0x00, byte_size(value) + 1::int32(), value::binary, 0x00>>
-
-  defp put(key, value) when is_binary(value), do: leaf(<<@type_string, key::binary, 0x00, byte_size(value) + 1::int32()>>, value, <<0x00>>)
+  defp put(key, value) when is_binary(value), do: leaf(@type_string, key, byte_size(value) + 1, <<>>, value, <<0x00>>)
   defp put(key, value) when is_int32(value), do: <<@type_int32, key::binary, 0x00, value::int32()>>
   defp put(key, value) when is_float(value), do: <<@type_float, key::binary, 0x00, value::little-float64()>>
   defp put(key, true), do: <<@type_bool, key::binary, 0x00, 0x01>>
@@ -132,18 +118,19 @@ defmodule BSON.Encoder do
   defp put(key, %BSON.Binary{binary: binary, subtype: :binary_old}) do
     binary = IO.iodata_to_binary(binary)
     size = byte_size(binary)
-    leaf(<<@type_binary, key::binary, 0x00, size + 4::int32(), 0x02, size::int32()>>, binary, <<>>)
+    leaf(@type_binary, key, size + 4, <<0x02, size::int32()>>, binary, <<>>)
   end
 
   defp put(key, %BSON.Binary{binary: binary, subtype: subtype}) do
     subtype = subtype(subtype)
     binary = IO.iodata_to_binary(binary)
-    leaf(<<@type_binary, key::binary, 0x00, byte_size(binary)::int32(), subtype>>, binary, <<>>)
+    leaf(@type_binary, key, byte_size(binary), <<subtype>>, binary, <<>>)
   end
 
   defp put(key, %BSON.Regex{pattern: pattern, options: options}),
     do: <<@type_regex, key::binary, 0x00, IO.iodata_to_binary([pattern, 0x00, options, 0x00])::binary>>
 
+  # encode/1 can return an integer (encode(true) is 1), which isn't iodata by itself.
   defp put(key, %BSON.JavaScript{code: code, scope: nil}), do: <<@type_js, key::binary, 0x00, IO.iodata_to_binary([encode(code)])::binary>>
 
   defp put(key, %BSON.JavaScript{code: code, scope: scope}) do
@@ -167,10 +154,14 @@ defmodule BSON.Encoder do
   defp put(key, value) when is_atom(value), do: put(key, Atom.to_string(value))
   defp put(_key, value), do: raise(Mongo.Error.exception("invalid document: #{inspect(value)}"))
 
-  defp leaf(header, part, trailer) do
-    case byte_size(header) + byte_size(part) + byte_size(trailer) do
-      size when size > @heap_binary -> {[header, part | trailer], size}
-      _ -> <<header::binary, part::binary, trailer::binary>>
+  # A field holding a string or binary: its type byte, key, a length, `extra`
+  # bytes, the string or binary (`part`) and `trailer`. One binary if it is at
+  # most @heap_binary bytes, otherwise {iodata, size} with `part` kept apart.
+  @compile {:inline, leaf: 6}
+  defp leaf(type, key, length, extra, part, trailer) do
+    case byte_size(key) + byte_size(extra) + byte_size(part) + byte_size(trailer) + 6 do
+      size when size > @heap_binary -> {[<<type, key::binary, 0x00, length::int32(), extra::binary>>, part | trailer], size}
+      _ -> <<type, key::binary, 0x00, length::int32(), extra::binary, part::binary, trailer::binary>>
     end
   end
 
