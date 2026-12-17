@@ -118,8 +118,16 @@ defmodule Mongo.MongoDBConnection do
   def handle_execute(%Mongo.Query{action: action} = query, _params, opts, original_state) do
     tmp_state = %{original_state | database: Keyword.get(opts, :database, original_state.database)}
 
-    with {:ok, reply, tmp_state} <- send_command(action, opts, tmp_state) do
-      {:ok, query, reply, Map.put(tmp_state, :database, original_state.database)}
+    case send_command(action, opts, tmp_state) do
+      {:ok, reply, tmp_state} ->
+        {:ok, query, reply, Map.put(tmp_state, :database, original_state.database)}
+
+      ## the connection goes back to the pool: it must not keep the database or the timeout of the failed call
+      {:error, error, _tmp_state} ->
+        {:error, error, original_state}
+
+      {:disconnect, _error, _tmp_state} = disconnect ->
+        disconnect
     end
   end
 

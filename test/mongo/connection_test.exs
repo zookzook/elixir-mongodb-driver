@@ -175,4 +175,34 @@ defmodule Mongo.ConnectionTest do
 
     assert 10 = find(pid, coll, %{}, nil, batch_size: 100) |> Enum.count()
   end
+
+  test "a failed command does not change the database of its connection" do
+    assert {:ok, pid} = Mongo.start_link(hostname: "localhost", database: "mongodb_test", pool_size: 1)
+    coll = unique_collection()
+    Mongo.delete_many(pid, coll, %{})
+    Mongo.delete_many(pid, coll, %{}, database: "mongodb_test2")
+
+    assert capture_log(fn ->
+             assert {:error, %Mongo.Error{message: "invalid document: {1, 2}"}} = Mongo.insert_one(pid, coll, %{foo: {1, 2}}, database: "mongodb_test2")
+           end) =~ "invalid document"
+
+    assert {:ok, _} = Mongo.insert_one(pid, coll, %{foo: 42})
+    assert {:ok, %{"db" => "mongodb_test"}} = Mongo.command(pid, dbStats: 1)
+
+    assert [%{"foo" => 42}] = find(pid, coll, %{}, nil, [])
+    assert [] = find(pid, coll, %{}, nil, database: "mongodb_test2")
+  end
+
+  test "a failed command does not change the timeout of its connection" do
+    assert {:ok, pid} = Mongo.start_link(hostname: "localhost", database: "mongodb_test", pool_size: 1)
+    coll = unique_collection()
+    Mongo.delete_many(pid, coll, %{})
+    assert {:ok, _} = Mongo.insert_one(pid, coll, %{foo: 42})
+
+    assert capture_log(fn ->
+             assert {:error, %Mongo.Error{message: "invalid document: {1, 2}"}} = Mongo.find_one(pid, coll, %{foo: {1, 2}}, timeout: 100)
+           end) =~ "invalid document"
+
+    assert %{"foo" => 42} = Mongo.find_one(pid, coll, %{"$where" => "sleep(500) || true"})
+  end
 end
