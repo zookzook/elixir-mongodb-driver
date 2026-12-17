@@ -52,13 +52,16 @@ defmodule BSON.EncoderTest do
     assert_raise FunctionClauseError, fn -> BSON.encode(%{"a" => [self(), {1, 2}]}) end
   end
 
-  test "encodes nested documents of 256 bytes or more, in documents and arrays" do
+  test "encodes documents below and above the flattening size, with nested documents in documents and arrays" do
     small = %{"t" => "s"}
     large = %{"t" => :binary.copy("l", 300), "n" => %{"u" => :binary.copy("m", 260)}}
     doc = %{"a" => [small, large, large, small], "d" => large, "k" => [x: large, y: 1]}
-    bin = doc |> BSON.encode() |> IO.iodata_to_binary()
-    assert <<size::little-32, _::binary>> = bin
-    assert size == byte_size(bin)
-    assert %{"a" => [^small, ^large, ^large, ^small], "d" => ^large, "k" => %{"x" => ^large, "y" => 1}} = BSON.decode(bin)
+
+    for doc <- [doc, %{"d" => small}, %{"d" => large}] do
+      bin = doc |> BSON.encode() |> IO.iodata_to_binary()
+      assert <<size::little-32, _::binary>> = bin
+      assert size == byte_size(bin)
+      assert BSON.decode(bin) == Map.new(doc, fn {k, v} -> {k, if(Keyword.keyword?(v) and v != [], do: Map.new(v, fn {a, b} -> {Atom.to_string(a), b} end), else: v)} end)
+    end
   end
 end
