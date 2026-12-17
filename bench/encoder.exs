@@ -24,12 +24,12 @@ defmodule EncBench.Docs do
     * `:fields` - 16 mixed fields (strings, ints, float, bool, datetimes, a
                   small map and arrays) plus padding, like an app record
     * `:wide`   - 40 small integer and string fields plus padding
-    * `:nested` - modelled on a lesson plan: about 20 top-level fields and
-                  cards, each with nested attributes, an HTML string and a
-                  rich-text tree several levels deep. It grows by adding cards.
+    * `:nested` - an article: about 20 top-level fields and a list of
+                  sections, each with nested attributes, an HTML string and a
+                  rich-text tree several levels deep. It grows by adding sections.
 
   The padded shapes are exactly `bytes` long once the driver adds `_id`; a
-  nested document is the smallest number of cards that reaches `bytes`.
+  nested document is the smallest number of sections that reaches `bytes`.
 
   generator/3 measures sizes with BSON.encode/1 when it is called, so the
   function it returns, which builds document `i` (1 to `docs`), runs no
@@ -37,8 +37,8 @@ defmodule EncBench.Docs do
   """
 
   def generator(:nested, bytes, _docs) do
-    cards = Enum.find(1..1000, &(size(nested(1, &1)) >= bytes))
-    &nested(&1, cards)
+    sections = Enum.find(1..1000, &(size(nested(1, &1)) >= bytes))
+    &nested(&1, sections)
   end
 
   def generator(shape, bytes, docs) do
@@ -82,7 +82,7 @@ defmodule EncBench.Docs do
     |> Map.put("pad", "")
   end
 
-  @words ~w(students will read the text and discuss main idea with a partner then write two paragraphs about sea turtles using details from notes review vocabulary sequence first next last)
+  @words ~w(the quick brown fox jumps over a lazy dog while two small birds sing about green hills under bright summer skies near quiet rivers and old stone bridges)
 
   defp words(i, n), do: Enum.map_join(0..(n - 1), " ", fn k -> Enum.at(@words, rem(i * 7 + k * 3, length(@words))) end)
   defp hex24(i, salt), do: :crypto.hash(:md5, <<i::32, salt::32>>) |> Base.encode16(case: :lower) |> binary_part(0, 24)
@@ -91,14 +91,14 @@ defmodule EncBench.Docs do
   defp html(i, k) do
     paras = :erlang.phash2({i, k, :p}, 4) + 1
     body = Enum.map_join(1..paras, "", fn p -> "<p>" <> words(i + p + k, 6 + :erlang.phash2({i, p, k}, 16)) <> "</p>" end)
-    ~s(<div data-cc-tiptap-html style="white-space: pre-wrap; white-space: break-spaces;">) <> body <> "</div>"
+    ~s(<div data-html style="white-space: pre-wrap; white-space: break-spaces;">) <> body <> "</div>"
   end
 
   defp attachment(i, k) do
     %{"icon" => nil, "id" => hex24(i, 900 + k), "isWriteable" => nil, "mimetype" => nil, "size" => nil, "title" => words(i + k, 5), "type" => "link", "url" => "https://docs.example.com/d/" <> hex24(i, 950 + k) <> "/edit"}
   end
 
-  defp card(i, k) do
+  defp section(i, k) do
     %{
       "attributes" => %{
         "attachments" => if(rem(i + k, 4) == 0, do: Enum.map(0..rem(i, 3), &attachment(i, k * 10 + &1)), else: []),
@@ -106,57 +106,57 @@ defmodule EncBench.Docs do
         "commentIds" => [],
         "comments" => [],
         "isPublic" => false,
-        "parentCardId" => hex24(i, 100 + k),
+        "parentId" => hex24(i, 100 + k),
         "position" => k * 1000,
-        "rationale" => nil,
+        "summary" => nil,
         "title" => words(i + k, 2 + rem(k, 3)),
         "value" => html(i, k)
       },
       "id" => hex24(i, 200 + k),
-      "type" => "card-title-value-html"
+      "type" => "section-html"
     }
   end
 
   defp prose(i, k) do
     %{
-      "attrs" => %{"commentIds" => [], "id" => hex24(i, 200 + k), "isPublic" => false, "parentCardId" => hex24(i, 100 + k)},
+      "attrs" => %{"commentIds" => [], "id" => hex24(i, 200 + k), "isPublic" => false, "parentId" => hex24(i, 100 + k)},
       "content" => [
-        %{"attrs" => %{"color" => "red"}, "content" => [%{"text" => words(i + k, 2), "type" => "text"}], "type" => "cardTitle"}
+        %{"attrs" => %{"color" => "red"}, "content" => [%{"text" => words(i + k, 2), "type" => "text"}], "type" => "heading"}
         | Enum.map(1..(rem(i + k, 3) + 1), fn p -> %{"content" => [%{"text" => words(i + p, 6 + rem(p * i, 9)), "type" => "text"}], "type" => "paragraph"} end)
       ],
-      "type" => "titledCard"
+      "type" => "block"
     }
   end
 
   defp nested(i, n) do
     %{
-      "_revisedBySessionId" => hex24(i, 1),
-      "_revisedByUserId" => hex24(i, 2),
-      "_revision" => rem(i, 120),
-      "cachedDates" => ["2026-12-" <> String.pad_leading(Integer.to_string(rem(i, 28) + 1), 2, "0")],
-      "cards" => Enum.map(0..(n - 1), &card(i, &1)),
-      "courseId" => hex24(i, 3),
-      "extracted" => %{"cardCommentIds" => [], "standards" => []},
+      "editedBySession" => hex24(i, 1),
+      "editedBy" => hex24(i, 2),
+      "revision" => rem(i, 120),
+      "dates" => ["2026-12-" <> String.pad_leading(Integer.to_string(rem(i, 28) + 1), 2, "0")],
+      "sections" => Enum.map(0..(n - 1), &section(i, &1)),
+      "folderId" => hex24(i, 3),
+      "index" => %{"commentIds" => [], "tags" => []},
       "insertedAt" => at(i, 0),
-      "parentCardStack" => %{"courseId" => nil, "id" => hex24(i, 4), "ownerIds" => [hex24(i, 5)], "planbookId" => nil, "source" => "template", "version" => 7},
-      "planbookId" => hex24(i, 6),
-      "proseMirror" => %{
-        "articulatedState" => ~s({"bunchIds":[") <> hex24(i, 7) <> ~s("],"signedCounts":[) <> Integer.to_string(rem(i, 90)) <> "]}",
+      "template" => %{"folderId" => nil, "id" => hex24(i, 4), "ownerIds" => [hex24(i, 5)], "spaceId" => nil, "source" => "template", "version" => 7},
+      "spaceId" => hex24(i, 6),
+      "richText" => %{
+        "cursor" => ~s({"ids":[") <> hex24(i, 7) <> ~s("],"counts":[) <> Integer.to_string(rem(i, 90)) <> "]}",
         "json" => %{"content" => Enum.map(0..rem(n, 3), &prose(i, &1)), "type" => "doc"}
       },
       "schemaVersion" => 2,
       "title" => words(i, 4),
-      "titleMeta" => nil,
+      "subtitle" => nil,
       "updatedAt" => at(i, 60),
-      "updatedByUserIds" => [hex24(i, 2)],
-      "usedAs" => "lesson",
+      "editors" => [hex24(i, 2)],
+      "kind" => "article",
       "version" => rem(i, 9),
-      "versionNarrative" => %{
+      "change" => %{
         "actionId" => hex24(i, 8),
-        "actionName" => "LESSON_UNIFIED_UPDATE",
-        "description" => "Edited 1 card, adding 11 words.",
-        "title" => "Edited Lesson",
-        "titleForAnalytics" => "Lesson - Edit Cards",
+        "actionName" => "SECTION_UPDATE",
+        "description" => "Edited 1 section, adding 11 words.",
+        "title" => "Edited article",
+        "label" => "Article - Edit",
         "updatedAt" => at(i, 59),
         "userId" => hex24(i, 2)
       }
