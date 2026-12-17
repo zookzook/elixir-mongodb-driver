@@ -10,40 +10,22 @@ defmodule BSON.Encoder do
 
   # A field of up to 64 bytes is built as one heap binary. A longer binary would
   # be reference-counted (off-heap), and one per document fills the binary
-  # virtual heap of a large batch (see finish/1), so a string or binary that
-  # would make its field longer stays a separate iodata part.
+  # virtual heap of a large batch, which triggers garbage collections, full ones
+  # included. So a string or binary that would make its field longer stays a
+  # separate iodata part, and a small top-level document stays a list of small
+  # heap binaries. A larger one is flattened into a few binaries (leaves of more
+  # than 512 bytes stay references), so a batch of them, held until it is sent,
+  # has few terms for the garbage collector to copy.
   @heap_binary 64
-
-  # Top-level documents at least this large are flattened (see finish/1).
   @flatten 1024
 
   def document(doc), do: finish(body(doc))
 
-  def encode(value) when is_binary(value), do: [<<byte_size(value) + 1::int32()>>, value, 0x00]
-  def encode(true), do: 0x01
-  def encode(false), do: 0x00
-  def encode(nil), do: <<>>
-  def encode(:BSON_min), do: <<>>
-  def encode(:BSON_max), do: <<>>
   def encode([]), do: document([])
   def encode([{_, _} | _] = value), do: document(value)
   def encode(value) when is_list(value), do: finish(array(value))
-  def encode(value) when is_map(value) and not is_struct(value), do: document(value)
+  def encode(value) when is_map(value), do: document(value)
 
-  def encode(value) do
-    # Encode the value as a field with an empty key and strip the type byte and the key's 0 byte.
-    case put(<<>>, value) do
-      <<_type, 0, payload::binary>> -> payload
-      {[<<_type, 0, head::binary>> | rest], _size} -> [head | rest]
-    end
-  end
-
-  # A top-level document. A small one stays a list of small heap binaries: an
-  # off-heap binary per small document makes a batch of them fill the binary
-  # virtual heap, which triggers garbage collections, full ones included. A
-  # larger one is flattened into a few binaries (leaves of more than 512 bytes
-  # stay references), so a batch of them, held until it is sent, has few terms
-  # for the garbage collector to copy.
   defp finish({iodata, size}) when size >= @flatten, do: :erlang.iolist_to_iovec([<<size + 4::int32()>> | iodata])
   defp finish({iodata, size}), do: [<<size + 4::int32()>> | iodata]
 
@@ -68,7 +50,8 @@ defmodule BSON.Encoder do
   defp fields([{key, value} | rest], _state, acc, size, doc) when is_atom(key), do: fields(rest, :atom, acc, size, doc, field(Atom.to_string(key), value))
   defp fields([{key, value} | rest], _state, acc, size, doc) when is_binary(key), do: fields(rest, :binary, acc, size, doc, field(key, value))
 
-  # Adds a field, as field/2 returns it, and goes on.
+  # Adds a field, as field/2 returns it, and goes on. Merging these clauses into
+  # the ones above measured 8-15% slower; the same holds for items/5.
   defp fields(rest, state, acc, size, doc, bin) when is_binary(bin), do: fields(rest, state, [acc | bin], size + byte_size(bin), doc)
   defp fields(rest, state, acc, size, doc, {iodata, n}), do: fields(rest, state, [acc | iodata], size + n, doc)
 
@@ -130,11 +113,10 @@ defmodule BSON.Encoder do
   defp put(key, %BSON.Regex{pattern: pattern, options: options}),
     do: <<@type_regex, key::binary, 0x00, IO.iodata_to_binary([pattern, 0x00, options, 0x00])::binary>>
 
-  # encode/1 can return an integer (encode(true) is 1), which isn't iodata by itself.
-  defp put(key, %BSON.JavaScript{code: code, scope: nil}), do: <<@type_js, key::binary, 0x00, IO.iodata_to_binary([encode(code)])::binary>>
+  defp put(key, %BSON.JavaScript{code: code, scope: nil}), do: <<@type_js, key::binary, 0x00, js_code(code)::binary>>
 
   defp put(key, %BSON.JavaScript{code: code, scope: scope}) do
-    code = IO.iodata_to_binary([encode(code)])
+    code = js_code(code)
     {scope, n} = body(scope)
     size = byte_size(code) + n + 8
     {[<<@type_js_scope, key::binary, 0x00, size::int32(), code::binary, n + 4::int32()>> | scope], byte_size(key) + size + 2}
@@ -164,6 +146,20 @@ defmodule BSON.Encoder do
       _ -> <<type, key::binary, 0x00, length::int32(), extra::binary, part::binary, trailer::binary>>
     end
   end
+
+  defp js_code(code) when is_binary(code), do: <<byte_size(code) + 1::int32(), code::binary, 0x00>>
+  defp js_code(true), do: <<0x01>>
+  defp js_code(false), do: <<0x00>>
+  defp js_code(code) when code in [nil, :BSON_min, :BSON_max], do: <<>>
+  defp js_code(code) when is_list(code) or is_map(code), do: IO.iodata_to_binary(encode(code))
+  defp js_code(:inf), do: <<0, 0, 0, 0, 0, 0, 240, 127>>
+  defp js_code(:"-inf"), do: <<0, 0, 0, 0, 0, 0, 240, 255>>
+  defp js_code(:NaN), do: <<0, 0, 0, 0, 0, 0, 248, 127>>
+  defp js_code(code) when is_atom(code), do: js_code(Atom.to_string(code))
+  defp js_code(code) when is_float(code), do: <<code::little-float64()>>
+  defp js_code(code) when is_int32(code), do: <<code::int32()>>
+  defp js_code(code) when is_int64(code), do: <<code::int64()>>
+  defp js_code(code), do: raise(Mongo.Error.exception("invalid document: #{inspect(code)}"))
 
   defp embed(type, key, {iodata, size}), do: {[<<type, key::binary, 0x00, size + 4::int32()>> | iodata], byte_size(key) + size + 6}
 

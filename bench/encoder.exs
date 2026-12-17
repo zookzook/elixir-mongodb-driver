@@ -7,10 +7,11 @@
 #
 #   label  case  doc_bytes  docs  per_call  kind  run  ms
 #
-# kind is "encode" (BSON.Encoder alone, as Mongo.Messages encodes an insert) or
-# "insert_many" (Mongo.insert_many/4, w: 1). Each run starts in a fresh process
-# that builds its own documents, without running the encoder, so no run
-# inherits another's heap.
+# kind is "encode" (BSON.Encoder.encode/1 on each document, as Mongo.Messages
+# encodes the documents of an insert_many call; the command document and the
+# message around them are not encoded) or "insert_many" (Mongo.insert_many/4,
+# w: 1). Each run starts in a fresh process that builds its own documents,
+# without running the encoder, so no run inherits another's heap.
 # Needs a replica set at MONGO_URL (default: a local 3-node set rs0 on
 # 27017-27019); drops and refills the collection encoder_bench.
 # bench/compare.sh runs it for two commits in turns and prints medians.
@@ -222,7 +223,7 @@ measure = fn prepare, work ->
 end
 
 kinds = [
-  {"encode", fn chunks -> Enum.each(chunks, &([insert: coll, documents: &1, writeConcern: %{w: 1}] |> BSON.Encoder.document() |> IO.iodata_length())) end},
+  {"encode", fn chunks -> Enum.each(chunks, fn chunk -> Enum.each(chunk, &(&1 |> BSON.Encoder.encode() |> IO.iodata_length())) end) end},
   {"insert_many", fn chunks -> Enum.each(chunks, &Mongo.insert_many!(conn, coll, &1, w: 1)) end}
 ]
 

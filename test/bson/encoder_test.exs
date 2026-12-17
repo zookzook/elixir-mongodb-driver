@@ -55,13 +55,38 @@ defmodule BSON.EncoderTest do
   test "encodes documents below and above the flattening size, with nested documents in documents and arrays" do
     small = %{"t" => "s"}
     large = %{"t" => :binary.copy("l", 300), "n" => %{"u" => :binary.copy("m", 260)}}
-    doc = %{"a" => [small, large, large, small], "d" => large, "k" => [x: large, y: 1]}
 
-    for doc <- [doc, %{"d" => small}, %{"d" => large}] do
+    for {doc, expected} <- [
+          {%{"a" => [small, large, large, small], "d" => large, "k" => [x: large, y: 1]}, %{"a" => [small, large, large, small], "d" => large, "k" => %{"x" => large, "y" => 1}}},
+          {%{"d" => small}, %{"d" => small}},
+          {%{"d" => large}, %{"d" => large}}
+        ] do
       bin = doc |> BSON.encode() |> IO.iodata_to_binary()
       assert <<size::little-32, _::binary>> = bin
       assert size == byte_size(bin)
-      assert BSON.decode(bin) == Map.new(doc, fn {k, v} -> {k, if(Keyword.keyword?(v) and v != [], do: Map.new(v, fn {a, b} -> {Atom.to_string(a), b} end), else: v)} end)
+      assert BSON.decode(bin) == expected
     end
+  end
+
+  defp parts([]), do: []
+  defp parts([head | tail]), do: parts(head) ++ parts(tail)
+  defp parts(bin) when is_binary(bin), do: [bin]
+
+  test "a field of up to 64 bytes is one binary, a longer string field keeps the string apart" do
+    assert [<<69::little-32>>, field, <<0>>] = parts(BSON.Encoder.encode(%{"s" => :binary.copy("x", 56)}))
+    assert byte_size(field) == 64
+
+    string = :binary.copy("x", 57)
+    assert [<<70::little-32>>, <<2, "s", 0, 58::little-32>>, ^string, <<0>>, <<0>>] = parts(BSON.Encoder.encode(%{"s" => string}))
+  end
+
+  test "a document under 1024 bytes stays in pieces, a larger one comes back as a list of binaries" do
+    string = :binary.copy("x", 1014)
+    small = BSON.Encoder.encode(%{"s" => string})
+    assert [<<1027::little-32>> | body] = small
+    assert [<<2, "s", 0, 1015::little-32>>, ^string, <<0>>, <<0>>] = parts(body)
+
+    string = :binary.copy("x", 1015)
+    assert [<<1028::little-32, 2, "s", 0, 1016::little-32>>, ^string, <<0, 0>>] = BSON.Encoder.encode(%{"s" => string})
   end
 end
