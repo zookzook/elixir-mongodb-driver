@@ -8,9 +8,11 @@ defmodule BSON.Encoder do
 
   @unix_epoch_days 719_528
 
-  # Strings and binaries up to 64 bytes are copied into their field's binary;
-  # longer ones are reference-counted and kept as separate iodata parts.
-  @large_leaf 65
+  # A field of up to 64 bytes is built as one heap binary. A longer binary would
+  # be reference-counted (off-heap), and one per document fills the binary
+  # virtual heap of a large batch (see finish/1), so a string or binary that
+  # would make its field longer stays a separate iodata part.
+  @heap_binary 64
 
   # Top-level documents at least this large are flattened (see finish/1).
   @flatten 1024
@@ -106,7 +108,7 @@ defmodule BSON.Encoder do
     end
   end
 
-  defp put(key, value) when is_binary(value) and byte_size(value) < @large_leaf,
+  defp put(key, value) when is_binary(value) and byte_size(key) + byte_size(value) + 7 <= @heap_binary,
     do: <<@type_string, key::binary, 0x00, byte_size(value) + 1::int32(), value::binary, 0x00>>
 
   defp put(key, value) when is_binary(value), do: leaf(<<@type_string, key::binary, 0x00, byte_size(value) + 1::int32()>>, value, <<0x00>>)
@@ -165,10 +167,12 @@ defmodule BSON.Encoder do
   defp put(key, value) when is_atom(value), do: put(key, Atom.to_string(value))
   defp put(_key, value), do: raise(Mongo.Error.exception("invalid document: #{inspect(value)}"))
 
-  defp leaf(header, part, trailer) when byte_size(part) >= @large_leaf,
-    do: {[header, part | trailer], byte_size(header) + byte_size(part) + byte_size(trailer)}
-
-  defp leaf(header, part, trailer), do: <<header::binary, part::binary, trailer::binary>>
+  defp leaf(header, part, trailer) do
+    case byte_size(header) + byte_size(part) + byte_size(trailer) do
+      size when size > @heap_binary -> {[header, part | trailer], size}
+      _ -> <<header::binary, part::binary, trailer::binary>>
+    end
+  end
 
   defp embed(type, key, {iodata, size}), do: {[<<type, key::binary, 0x00, size + 4::int32()>> | iodata], byte_size(key) + size + 6}
 
