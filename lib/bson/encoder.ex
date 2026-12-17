@@ -24,7 +24,11 @@ defmodule BSON.Encoder do
   def encode([]), do: document([])
   def encode([{_, _} | _] = value), do: document(value)
   def encode(value) when is_list(value), do: finish(array(value))
-  def encode(value) when is_map(value), do: document(value)
+  def encode(value) when is_map(value) and not is_struct(value), do: document(value)
+  # As upstream, a boolean is returned as an integer, not a binary.
+  def encode(true), do: 0x01
+  def encode(false), do: 0x00
+  def encode(value), do: value(value)
 
   defp finish({iodata, size}) when size >= @flatten, do: :erlang.iolist_to_iovec([<<size + 4::int32()>> | iodata])
   defp finish({iodata, size}), do: [<<size + 4::int32()>> | iodata]
@@ -113,10 +117,10 @@ defmodule BSON.Encoder do
   defp put(key, %BSON.Regex{pattern: pattern, options: options}),
     do: <<@type_regex, key::binary, 0x00, IO.iodata_to_binary([pattern, 0x00, options, 0x00])::binary>>
 
-  defp put(key, %BSON.JavaScript{code: code, scope: nil}), do: <<@type_js, key::binary, 0x00, js_code(code)::binary>>
+  defp put(key, %BSON.JavaScript{code: code, scope: nil}), do: <<@type_js, key::binary, 0x00, value(code)::binary>>
 
   defp put(key, %BSON.JavaScript{code: code, scope: scope}) do
-    code = js_code(code)
+    code = value(code)
     {scope, n} = body(scope)
     size = byte_size(code) + n + 8
     {[<<@type_js_scope, key::binary, 0x00, size::int32(), code::binary, n + 4::int32()>> | scope], byte_size(key) + size + 2}
@@ -147,19 +151,19 @@ defmodule BSON.Encoder do
     end
   end
 
-  defp js_code(code) when is_binary(code), do: <<byte_size(code) + 1::int32(), code::binary, 0x00>>
-  defp js_code(true), do: <<0x01>>
-  defp js_code(false), do: <<0x00>>
-  defp js_code(code) when code in [nil, :BSON_min, :BSON_max], do: <<>>
-  defp js_code(code) when is_list(code) or is_map(code), do: IO.iodata_to_binary(encode(code))
-  defp js_code(:inf), do: <<0, 0, 0, 0, 0, 0, 240, 127>>
-  defp js_code(:"-inf"), do: <<0, 0, 0, 0, 0, 0, 240, 255>>
-  defp js_code(:NaN), do: <<0, 0, 0, 0, 0, 0, 248, 127>>
-  defp js_code(code) when is_atom(code), do: js_code(Atom.to_string(code))
-  defp js_code(code) when is_float(code), do: <<code::little-float64()>>
-  defp js_code(code) when is_int32(code), do: <<code::int32()>>
-  defp js_code(code) when is_int64(code), do: <<code::int64()>>
-  defp js_code(code), do: raise(Mongo.Error.exception("invalid document: #{inspect(code)}"))
+  # A value's bytes alone, without the type byte and key before them: what
+  # encode/1 returns for a scalar, and the code of a JavaScript value. put/2
+  # writes the type byte and key into the same binary as the value, so this
+  # writes the field with an empty key and drops those two bytes.
+  defp value(value) do
+    <<_type, 0x00, bytes::binary>> =
+      case put("", value) do
+        {iodata, _size} -> IO.iodata_to_binary(iodata)
+        bin -> bin
+      end
+
+    bytes
+  end
 
   defp embed(type, key, {iodata, size}), do: {[<<type, key::binary, 0x00, size + 4::int32()>> | iodata], byte_size(key) + size + 6}
 
