@@ -9,7 +9,8 @@
 #
 # kind is "encode" (BSON.Encoder alone, as Mongo.Messages encodes an insert) or
 # "insert_many" (Mongo.insert_many/4, w: 1). Each run starts in a fresh process
-# that builds its own documents, so no run inherits another's heap.
+# that builds its own documents, without running the encoder, so no run
+# inherits another's heap.
 # Needs a replica set at MONGO_URL (default: a local 3-node set rs0 on
 # 27017-27019); drops and refills the collection encoder_bench.
 # bench/compare.sh runs it for two commits in turns and prints medians.
@@ -28,21 +29,28 @@ defmodule EncBench.Docs do
 
   The padded shapes are exactly `bytes` long once the driver adds `_id`; a
   nested document is the smallest number of cards that reaches `bytes`.
+
+  generator/3 measures sizes with BSON.encode/1 when it is called, so the
+  function it returns, which builds document `i` (1 to `docs`), runs no
+  encoder code.
   """
 
-  def generator(:nested, bytes) do
+  def generator(:nested, bytes, _docs) do
     cards = Enum.find(1..1000, &(size(nested(1, &1)) >= bytes))
     &nested(&1, cards)
   end
 
-  def generator(shape, bytes), do: &pad_to(base(shape, &1), bytes)
+  def generator(shape, bytes, docs) do
+    pads = 1..docs |> Enum.map(&pad_length(base(shape, &1), bytes)) |> List.to_tuple()
+    &Map.put(base(shape, &1), "pad", String.duplicate("x", elem(pads, &1 - 1)))
+  end
 
   def size(doc), do: doc |> Map.put("_id", BSON.ObjectId.new(1, 1, 1, 1)) |> BSON.encode() |> IO.iodata_length()
 
-  defp pad_to(doc, bytes) do
+  defp pad_length(doc, bytes) do
     missing = bytes - size(doc)
     if missing < 0, do: raise(ArgumentError, "#{inspect(doc)} is larger than #{bytes} bytes")
-    Map.put(doc, "pad", String.duplicate("x", missing))
+    missing
   end
 
   defp base(:flat, i), do: %{"i" => i, "pad" => ""}
@@ -219,7 +227,7 @@ kinds = [
 ]
 
 for {name, shape, bytes, docs, per_calls} <- cases, per_call <- per_calls, {kind, work} <- kinds do
-  gen = EncBench.Docs.generator(shape, bytes)
+  gen = EncBench.Docs.generator(shape, bytes, docs)
   doc_bytes = div(Enum.sum(Enum.map(1..100, &EncBench.Docs.size(gen.(&1)))), 100)
   # insert_many adds the _id itself; the encode kind adds it as insert_many would.
   add_id = if kind == "encode", do: &Map.put(&1, "_id", Mongo.object_id()), else: & &1
