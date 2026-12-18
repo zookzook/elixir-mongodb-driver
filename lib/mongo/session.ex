@@ -413,13 +413,6 @@ defmodule Mongo.Session do
   end
 
   def init(topology, conn, address, server_session, wire_version, opts, owner) do
-    ## in case of `:retryable_writes` we need to inc the transaction id
-    server_session =
-      case opts[:retryable_writes] do
-        true -> ServerSession.next_txn_num(server_session)
-        _ -> server_session
-      end
-
     data = %Session{
       topology: topology,
       conn: conn,
@@ -509,18 +502,21 @@ defmodule Mongo.Session do
   end
 
   ##
-  # bind session: only if wire_version >= 6, MongoDB 3.6.x and no transaction is running: only lsid and the transaction-id is added
+  # bind session: only if wire_version >= 6, MongoDB 3.6.x and no transaction is running: only lsid is added, and the
+  # transaction-id for a retryable write
   #
-  def handle_call_event({:bind_session, cmd, client_opts}, transaction, %Session{conn: conn, opts: opts, wire_version: wire_version, server_session: %ServerSession{session_id: id, txn_num: txn_num}} = data)
+  def handle_call_event({:bind_session, cmd, client_opts}, transaction, %Session{conn: conn, opts: opts, wire_version: wire_version, server_session: %ServerSession{session_id: id} = server_session} = data)
       when wire_version >= 6 and transaction in [:no_transaction, :transaction_aborted, :transaction_committed] do
-    ## only if retryable_writes are enabled!
-    options =
-      case opts[:retryable_writes] do
+    ## only if retryable_writes are enabled: each retryable write command gets a transaction number of its own.
+    ## With the number of an earlier command the server would take it for a retry of that command and not apply it.
+    {server_session, options} =
+      case opts[:retryable_writes] == true and retryable_write?(cmd) do
         true ->
-          [lsid: %{id: id}, txnNumber: %BSON.LongNumber{value: txn_num}, readConcern: read_concern(data, Keyword.get(cmd, :readConcern))]
+          server_session = ServerSession.next_txn_num(server_session)
+          {server_session, [lsid: %{id: id}, txnNumber: %BSON.LongNumber{value: server_session.txn_num}, readConcern: read_concern(data, Keyword.get(cmd, :readConcern))]}
 
-        _ ->
-          [lsid: %{id: id}, readConcern: read_concern(data, Keyword.get(cmd, :readConcern))]
+        false ->
+          {server_session, [lsid: %{id: id}, readConcern: read_concern(data, Keyword.get(cmd, :readConcern))]}
       end
 
     cmd =
@@ -534,7 +530,7 @@ defmodule Mongo.Session do
       |> merge_timeout(opts)
       |> merge_compression(opts)
 
-    {:keep_state_and_data, {:ok, conn, cmd, client_opts}}
+    {:next_state, transaction, %Session{data | server_session: server_session}, {:ok, conn, cmd, client_opts}}
   end
 
   def handle_call_event({:bind_session, cmd, client_opts}, :starting_transaction, %Session{conn: conn, opts: opts, server_session: %ServerSession{session_id: id, txn_num: txn_num}, wire_version: wire_version} = data) when wire_version >= 6 do
@@ -783,6 +779,40 @@ defmodule Mongo.Session do
 
   def in_session(session, _topology_pid, _read_write_type, fun, opts) do
     fun.(session, opts)
+  end
+
+  ##
+  # The server accepts a transaction number outside of a transaction only for an acknowledged insert, findAndModify,
+  # and for an update or delete of a single document.
+  #
+  defp retryable_write?([{name, _coll} | _] = cmd) when name in [:insert, :update, :delete, :findAndModify] do
+    acknowledged_write?(cmd[:writeConcern]) and
+      single_document_writes?(cmd[:updates], :multi, true) and
+      single_document_writes?(cmd[:deletes], :limit, 0)
+  end
+
+  defp retryable_write?(_cmd) do
+    false
+  end
+
+  defp acknowledged_write?(nil), do: true
+  defp acknowledged_write?(%{} = write_concern), do: Map.get(write_concern, :w) != 0 and Map.get(write_concern, "w") != 0
+  defp acknowledged_write?(write_concern), do: Keyword.keyword?(write_concern) and Keyword.get(write_concern, :w) != 0
+
+  defp single_document_writes?(nil, _key, _value) do
+    true
+  end
+
+  defp single_document_writes?(statements, key, value) when is_list(statements) do
+    Enum.all?(statements, fn
+      %{} = statement -> Map.get(statement, key) != value and Map.get(statement, Atom.to_string(key)) != value
+      statement -> Keyword.keyword?(statement) and Keyword.get(statement, key) != value
+    end)
+  end
+
+  ## statements that the driver cannot read get no transaction number
+  defp single_document_writes?(_statements, _key, _value) do
+    false
   end
 
   defp merge_timeout(opts, default_ops) do
