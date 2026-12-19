@@ -293,10 +293,7 @@ defmodule Mongo.Topology do
             :ok
 
           pid ->
-            if Process.alive?(pid) do
-              ## Logger.debug("Stopping the connection pool #{inspect(pid)} für #{inspect(address)}")
-              GenServer.stop(pid)
-            end
+            stop_process(pid)
         end
 
         %{state | connection_pools: Map.delete(state.connection_pools, address)}
@@ -314,13 +311,30 @@ defmodule Mongo.Topology do
         :noop
 
       pid ->
-        if Process.alive?(pid) do
-          ## Logger.debug("Stopping the connection pool #{inspect(pid)}")
-          GenServer.stop(pid)
-        end
+        stop_process(pid)
     end
 
     Map.put(connection_pools, host, pool)
+  end
+
+  ##
+  # Stops a connection pool or a monitor without waiting for it. Since db_connection 2.10.2 a pool has stopped only
+  # when all of its connections have, they are shut down one after the other, and a connection that waits for a reply
+  # of a server that does not answer is only stopped after seconds. If the topology waited for that, it would not
+  # answer any caller in the meantime: no server could be selected and no session checked out, also not for the
+  # servers that are fine.
+  #
+  defp stop_process(pid) do
+    spawn(fn ->
+      try do
+        GenServer.stop(pid)
+      catch
+        ## the process has already stopped
+        :exit, _reason -> :ok
+      end
+    end)
+
+    :ok
   end
 
   ##
@@ -596,8 +610,7 @@ defmodule Mongo.Topology do
 
       pid ->
         Mongo.Events.notify(%ServerClosedEvent{address: address, topology_pid: self()})
-        ## Logger.debug("Stopping: #{inspect(pid)} for #{inspect(address)}")
-        GenServer.stop(pid)
+        stop_process(pid)
     end
 
     case state.connection_pools[address] do
@@ -605,8 +618,7 @@ defmodule Mongo.Topology do
         :ok
 
       pid ->
-        ## Logger.debug("Connection pool: #{inspect(address)}")
-        GenServer.stop(pid)
+        stop_process(pid)
     end
 
     %{state | monitors: Map.delete(state.monitors, address), connection_pools: Map.delete(state.connection_pools, address)}

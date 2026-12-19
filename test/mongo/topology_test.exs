@@ -9,6 +9,77 @@ defmodule Mongo.TopologyTest do
 
   @modes [:secondary, :secondary_preferred, :primary, :primary_preferred]
 
+  ## stands for a connection pool or a monitor that needs time to stop
+  defmodule SlowToStop do
+    @moduledoc false
+    use GenServer
+
+    def init(stop_time), do: {:ok, stop_time}
+    def handle_cast(_message, stop_time), do: {:noreply, stop_time}
+    def terminate(_reason, stop_time), do: Process.sleep(stop_time)
+  end
+
+  ## a topology of its own that is stopped with its monitors and pools when the test ends
+  defp start_topology() do
+    start_supervised!({Mongo, database: "mongodb_test", seeds: ["127.0.0.1:27017"]})
+  end
+
+  ## the two messages of a monitor that make the topology stop the connection pool of the server
+  for message <- [:disconnect, :connected] do
+    test "the topology answers while the connection pool of a server is stopping (#{message})" do
+      top = start_topology()
+      assert {:ok, _} = Mongo.ping(top)
+
+      ## the pool of one server is replaced by a process that needs two seconds to stop, like a pool with connections
+      ## that wait for a server which does not answer
+      {:ok, slow_pool} = GenServer.start(SlowToStop, 2_000)
+      ref = Process.monitor(slow_pool)
+      %{connection_pools: pools, monitors: monitors} = :sys.get_state(top)
+      address = pools |> Map.keys() |> hd()
+      :sys.replace_state(top, fn state -> put_in(state.connection_pools[address], slow_pool) end)
+
+      case unquote(message) do
+        ## the monitor has lost its connection: the topology closes the pool
+        :disconnect -> GenServer.cast(top, {:disconnect, :monitor, address, monitors[address]})
+        ## the monitor is connected again: the topology starts a new pool and stops the old one
+        :connected -> GenServer.cast(top, {:connected, monitors[address]})
+      end
+
+      {time, _topology} = :timer.tc(fn -> Mongo.Topology.topology(top) end)
+      assert time < 1_000_000
+      assert_receive {:DOWN, ^ref, :process, _pid, :normal}, 5_000
+    end
+  end
+
+  test "the topology answers while the monitor and the connection pool of a removed server are stopping" do
+    top = start_topology()
+    assert {:ok, _} = Mongo.ping(top)
+
+    ## a server that is no longer a member: the topology still has its monitor and its pool, and both need two seconds to stop
+    {:ok, slow_monitor} = GenServer.start(SlowToStop, 2_000)
+    {:ok, slow_pool} = GenServer.start(SlowToStop, 2_000)
+    refs = [Process.monitor(slow_monitor), Process.monitor(slow_pool)]
+
+    %{topology: %{servers: servers}} =
+      :sys.replace_state(top, fn state ->
+        state |> put_in([:monitors, "removed:27017"], slow_monitor) |> put_in([:connection_pools, "removed:27017"], slow_pool)
+      end)
+
+    ## with the next server description the topology removes the servers that are not members
+    [server_description | _] = Map.values(servers)
+    GenServer.cast(top, {:server_description, server_description})
+
+    {time, _topology} = :timer.tc(fn -> Mongo.Topology.topology(top) end)
+    assert time < 1_000_000
+    assert %{monitors: monitors, connection_pools: pools} = :sys.get_state(top)
+    refute Map.has_key?(monitors, "removed:27017")
+    refute Map.has_key?(pools, "removed:27017")
+
+    for ref <- refs do
+      assert_receive {:DOWN, ^ref, :process, _pid, :normal}, 5_000
+    end
+  end
+
   @tag :rs_required
   test "replica set selection", %{pid: mongo_pid} do
     for mode <- @modes do
