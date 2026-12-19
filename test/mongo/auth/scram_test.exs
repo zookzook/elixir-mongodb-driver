@@ -44,16 +44,30 @@ defmodule Mongo.Auth.SCRAMTest do
     end
   end
 
+  test "the ping of an idle connection is not part of the conversation", context do
+    server = start_server(context, skips_empty_exchange: true)
+
+    assert {:ok, _flags, %{"ok" => 1.0}} = Utils.command(-1, [ping: 1], %{connection: {:gen_tcp, nil}, database: "mongodb_test"})
+    assert [] == commands(server)
+  end
+
   # Answers the commands like a MongoDB server does, see RFC 5802 and
   # https://github.com/mongodb/specifications/blob/master/source/auth/auth.md
   defp start_server(context, opts) do
     server = start_supervised!({Agent, fn -> %{commands: [], auth_message: nil} end})
 
-    patch(Utils, :command, fn _id, command, _state ->
-      Agent.get_and_update(server, fn state ->
-        {reply, state} = reply(command, state, context, opts)
-        {{:ok, 0, reply}, %{state | commands: [command | state.commands]}}
-      end)
+    patch(Utils, :command, fn
+      ## Utils.command/3 is replaced for all processes, also for the connections that other tests have left open. Such a
+      ## connection sends a `ping` when it is idle: that is not part of the conversation, and the connection only needs an ok.
+      ## The state of a connection always has `:connection`, the state of these tests has not.
+      _id, [ping: 1], %{connection: _connection} ->
+        {:ok, 0, %{"ok" => 1.0}}
+
+      _id, command, _state ->
+        Agent.get_and_update(server, fn state ->
+          {reply, state} = reply(command, state, context, opts)
+          {{:ok, 0, reply}, %{state | commands: [command | state.commands]}}
+        end)
     end)
 
     server
