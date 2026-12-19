@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0](https://github.com/zookzook/elixir-mongodb-driver/compare/v1.6.4...v1.7.0) (2026-12-19)
+
+
+### Features
+
+* cacertfile, verify from URI ([#307](https://github.com/zookzook/elixir-mongodb-driver/issues/307)) ([f42b86f](https://github.com/zookzook/elixir-mongodb-driver/commit/f42b86fb40affe2a2630685833016212e159c231))
+
+
+### Bug Fixes
+
+* a call on an ended session returns an error instead of waiting forever ([#309](https://github.com/zookzook/elixir-mongodb-driver/issues/309)) ([bb2a806](https://github.com/zookzook/elixir-mongodb-driver/commit/bb2a8062fe9d583d80862d24b6f40a4f9430350c))
+* a failed getMore raises its error instead of an ArgumentError ([#317](https://github.com/zookzook/elixir-mongodb-driver/issues/317)) ([1f9fc69](https://github.com/zookzook/elixir-mongodb-driver/commit/1f9fc69a1b5e9c2baa591d52ea417ea6dd2680c4))
+* a session is ended when the process that started it exits ([#320](https://github.com/zookzook/elixir-mongodb-driver/issues/320)) ([350cdaa](https://github.com/zookzook/elixir-mongodb-driver/commit/350cdaaba5e7051a2acd975b8570e9b340d3ed2c)), closes [#319](https://github.com/zookzook/elixir-mongodb-driver/issues/319)
+* a session with retryable writes sends a new transaction number with each write ([#322](https://github.com/zookzook/elixir-mongodb-driver/issues/322)) ([7bd7574](https://github.com/zookzook/elixir-mongodb-driver/commit/7bd7574adefaafd4f7ce7cfa41a347cb159af15b))
+* a stream ends its session even when its cursor cannot be killed ([0280c91](https://github.com/zookzook/elixir-mongodb-driver/commit/0280c919b9133f970d774a21b33fef55d0faa112))
+* added type specs ([#242](https://github.com/zookzook/elixir-mongodb-driver/issues/242)) ([389c2f0](https://github.com/zookzook/elixir-mongodb-driver/commit/389c2f03e2c6570de4b0c484559166e1a0c12978))
+* max_time is not sent with a getMore unless the cursor awaits data ([#318](https://github.com/zookzook/elixir-mongodb-driver/issues/318)) ([fee8cc1](https://github.com/zookzook/elixir-mongodb-driver/commit/fee8cc16d72f403930fe244106a1dd532eafba88))
+* reject Decimal128 coefficients with more than 34 digits ([#314](https://github.com/zookzook/elixir-mongodb-driver/issues/314)) ([f3fc434](https://github.com/zookzook/elixir-mongodb-driver/commit/f3fc4340f3f902cb1e421132c1ef6bd28103e4c7))
+* SCRAM authentication finishes when the server skips the empty exchange ([#316](https://github.com/zookzook/elixir-mongodb-driver/issues/316)) ([80966e2](https://github.com/zookzook/elixir-mongodb-driver/commit/80966e2ede05dc0042ce6d3c57d469fb9b362af7)), closes [#312](https://github.com/zookzook/elixir-mongodb-driver/issues/312)
+* the callback specs of Mongo.Repo and the type of InsertManyResult match what the functions return ([#321](https://github.com/zookzook/elixir-mongodb-driver/issues/321)) ([cb6737e](https://github.com/zookzook/elixir-mongodb-driver/commit/cb6737e3fa14df20dcc95d839a2b46e263efc3fe))
+* the spec of find_one_and_update permits an aggregation pipeline ([#313](https://github.com/zookzook/elixir-mongodb-driver/issues/313)) ([81f840d](https://github.com/zookzook/elixir-mongodb-driver/commit/81f840d924d1d9c38e03273333753b2f9a7341b0))
+* the topology does not wait for a connection pool or a monitor to stop ([#324](https://github.com/zookzook/elixir-mongodb-driver/issues/324)) ([6872adf](https://github.com/zookzook/elixir-mongodb-driver/commit/6872adf58365f01fc2daf87c58d52824b28fef92))
+* this fixes issue [#305](https://github.com/zookzook/elixir-mongodb-driver/issues/305) ([0e08ca3](https://github.com/zookzook/elixir-mongodb-driver/commit/0e08ca307e004c43ebb516b6e53f1806211e6c6f))
+
 ## [1.6.4](https://github.com/zookzook/elixir-mongodb-driver/compare/v1.6.3...v1.6.4) (2026-05-27)
 
 
