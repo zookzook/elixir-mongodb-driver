@@ -126,6 +126,8 @@ defmodule Mongo do
       currently only supports `:x509` atom as a value
     * `:ssl` - Set to `true` if ssl should be used (default: `false`)
     * `:ssl_opts` - A list of ssl options, see the ssl docs
+    * `:retryable_writes` - Set to `false` to switch off retryable writes (default: `true`), like `retryWrites=false`
+      in the url. See the section "Retryable Writes" in the README.
 
   ### Error Reasons
     * `:single_topology_multiple_hosts` - A topology of `:single` was set
@@ -1359,7 +1361,8 @@ defmodule Mongo do
   """
   @spec command(GenServer.server(), BSON.document(), Keyword.t()) :: result(BSON.document())
   def command(topology_pid, cmd, opts \\ []) do
-    issue_command(topology_pid, cmd, :write, opts)
+    ## a command of the caller is sent as it is: only the functions for inserts, updates, deletes and find_one_and_* use retryable writes
+    issue_other_command(topology_pid, cmd, Keyword.delete(opts, :read_preferences))
   end
 
   @doc """
@@ -1367,7 +1370,7 @@ defmodule Mongo do
   """
   @spec command!(GenServer.server(), BSON.document(), Keyword.t()) :: result!(BSON.document())
   def command!(topology_pid, cmd, opts \\ []) do
-    bangify(issue_command(topology_pid, cmd, :write, opts))
+    bangify(command(topology_pid, cmd, opts))
   end
 
   @doc """
@@ -1616,11 +1619,22 @@ defmodule Mongo do
   end
 
   def issue_command(topology_pid, cmd, :write, opts) do
-    ## check, if retryable reads are enabled
-    opts =
-      opts
-      |> Keyword.delete(:read_preferences)
-      |> Mongo.retryable_writes(acknowledged?(cmd[:writeConcerns]))
+    opts = Keyword.delete(opts, :read_preferences)
+
+    case cmd do
+      [{name, _coll} | _] when name in [:insert, :update, :delete, :findAndModify] ->
+        in_write_session(topology_pid, &exec_retryable_write(&1, topology_pid, cmd, &2), opts)
+
+      _other ->
+        issue_other_command(topology_pid, cmd, opts)
+    end
+  end
+
+  ##
+  # A command that is not an insert, update, delete or findAndModify
+  #
+  defp issue_other_command(topology_pid, cmd, opts) do
+    opts = Mongo.retryable_writes(opts, acknowledged?(cmd[:writeConcerns]))
 
     case in_write_session(topology_pid, &exec_command_session(&1, cmd, &2), opts) do
       {:ok, doc} ->
@@ -1633,7 +1647,7 @@ defmodule Mongo do
             issue_command(topology_pid, cmd, :read, Keyword.put(opts, :retry_counter, 2))
 
           Error.should_retry_write(error, cmd, opts) ->
-            issue_command(topology_pid, cmd, :write, Keyword.put(opts, :write_counter, 2))
+            issue_other_command(topology_pid, cmd, Keyword.put(opts, :write_counter, 2))
 
           true ->
             {:error, error}
@@ -1641,12 +1655,92 @@ defmodule Mongo do
     end
   end
 
+  ##
+  # Sends an insert, update, delete or findAndModify. The session adds a new transaction number if the write is
+  # retryable: that is defined in the specification of the retryable writes. If the reply is a retryable error, the
+  # write is sent once more to the server that the topology then selects for writes, in the same session and with the
+  # same transaction number. A server
+  # that has applied the first attempt then returns the result of that attempt instead of applying the write again.
+  #
+  # A write without a transaction number is not sent again, because the server could apply it a second time. That is a write that can change several documents (`update_many`, `delete_many`), an
+  # unacknowledged write, a write to a server that does not support retryable writes, and any write if retryable
+  # writes are switched off. A write in a transaction has the number of the transaction and is not sent again either.
+  #
+  defp exec_retryable_write(session, topology_pid, cmd, opts) do
+    with {:ok, conn, new_cmd, new_opts} <- Session.bind_session(session, cmd, Keyword.put(opts, :txn_number, :new)) do
+      case exec_bound_command(session, conn, cmd, new_cmd, new_opts) do
+        {:error, %Mongo.Error{retryable_writes: true}} = error ->
+          case Keyword.has_key?(new_cmd, :txnNumber) and not Keyword.has_key?(new_cmd, :autocommit) do
+            true -> retry_write(session, topology_pid, cmd, new_cmd, new_opts, error)
+            false -> error
+          end
+
+        other ->
+          other
+      end
+    end
+  end
+
+  ##
+  # Sends the command of the first attempt once more, as it is: with the same session id and the same transaction number.
+  # The error of the first attempt is returned if no server is found for the retry, if there is no connection to it, or
+  # if the server says that the retry has written nothing (label NoWritesPerformed).
+  #
+  defp retry_write(session, topology_pid, [{command_name, _coll} | _] = cmd, new_cmd, new_opts, error) do
+    case select_server_for_retry(topology_pid, new_opts) do
+      {:ok, conn} ->
+        Events.notify(%Mongo.Events.RetryWriteEvent{command_name: command_name, command: cmd}, :commands)
+
+        ## the compression was chosen for the server of the first attempt, the retry is sent without compression
+        case exec_retry(session, conn, cmd, new_cmd, Keyword.delete(new_opts, :compressor)) do
+          {:error, %Mongo.Error{} = retry_error} = result ->
+            case Error.has_label(retry_error, "NoWritesPerformed") do
+              true -> error
+              false -> result
+            end
+
+          ## no connection to the server
+          {:error, _other} ->
+            error
+
+          result ->
+            result
+        end
+
+      _other ->
+        error
+    end
+  end
+
+  defp exec_retry(session, conn, cmd, new_cmd, opts) do
+    exec_bound_command(session, conn, cmd, new_cmd, opts)
+  catch
+    ## the connection pool of the server has stopped
+    :exit, reason -> {:error, reason}
+  end
+
+  defp select_server_for_retry(topology_pid, opts) do
+    case Topology.select_server(topology_pid, :write, opts) do
+      :new_connection -> select_server_for_retry(topology_pid, opts)
+      other -> other
+    end
+  catch
+    :exit, _reason -> :error
+  end
+
   @doc false
   @spec exec_command_session(GenServer.server(), BSON.document(), Keyword.t()) ::
           {:ok, BSON.document() | nil} | {:error, Mongo.Error.t()}
   def exec_command_session(session, cmd, opts) do
-    with {:ok, conn, new_cmd, opts} <- Session.bind_session(session, cmd, opts),
-         {:ok, _cmd, response} <- DBConnection.execute(conn, %Query{action: {:command, new_cmd}}, [], opts),
+    with {:ok, conn, new_cmd, opts} <- Session.bind_session(session, cmd, opts) do
+      exec_bound_command(session, conn, cmd, new_cmd, opts)
+    end
+  end
+
+  defp exec_bound_command(session, conn, cmd, new_cmd, opts) do
+    opts = Keyword.delete(opts, :txn_number)
+
+    with {:ok, _cmd, response} <- DBConnection.execute(conn, %Query{action: {:command, new_cmd}}, [], opts),
          :ok <- Session.update_session(session, response, opts),
          {:ok, {_flags, doc}} <- check_for_error(response, cmd, opts) do
       {:ok, doc}

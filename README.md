@@ -689,6 +689,49 @@ URI, as follows:
 
 Using an SRV URI also discovers all nodes of the deployment automatically.
 
+## Retryable Writes
+
+When the primary of a replica set changes, a write can end with an error. With retryable writes the driver sends such a
+write once more, and the server applies it only once: each of these writes is sent with a transaction number, and the
+retry is sent in the same session with the same number.
+
+Retryable writes are on by default, as the
+[specification](https://github.com/mongodb/specifications/blob/master/source/retryable-writes/retryable-writes.md)
+asks for. The driver sends a write once more if the server answers with a retryable error: an error with the label
+`RetryableWriteError` or with one of the error codes that the specification lists. That applies to
+
+* `insert_one`, `insert_many`, `update_one`, `replace_one`, `delete_one` and the `find_one_and_*` functions,
+* `Mongo.update/4` if none of its updates has `multi: true`,
+* also in a session that you have started yourself, but not in a transaction.
+
+These writes are sent once and are not retried:
+
+* `update_many` and `delete_many`, because the server could not tell what the first attempt has changed,
+* writes with the write concern `w: 0`,
+* writes to a standalone server,
+* bulk writes,
+* writes that fail with a network error and not with an answer of the server,
+* writes that the server has applied but answers with a write concern error.
+
+`Mongo.command/3` is not covered: it does not add a transaction number to your command and, as before, may send the
+command once more after an error.
+
+The server keeps a record for the session of each retryable write, and that costs throughput. How much depends on the deployment and
+on the write concern, so measure it if your application writes at a high rate. If your application can handle a write
+that fails while the primary changes, you can switch retryable writes off:
+
+```elixir
+{:ok, pid} = Mongo.start_link(url: "mongodb://hostname1.net:27017/test", retryable_writes: false)
+
+{:ok, pid} = Mongo.start_link(url: "mongodb://hostname1.net:27017/test?retryWrites=false")
+```
+
+A single call is switched off with the option `retryable_writes: false`.
+
+Earlier versions of the driver also sent a failed write once more, but without a transaction number by which the
+server can recognise the retry, so the server applied the write twice if the first attempt had succeeded. That included
+`update_many` and `delete_many`, and after a "not primary" error also the writes with `retryable_writes: false`.
+
 ## Migration
 
 Despite the schema-free approach, migration is still desirable. Migrations are used to maintain the indexes

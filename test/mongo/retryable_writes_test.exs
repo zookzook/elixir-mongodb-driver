@@ -132,6 +132,191 @@ defmodule Mongo.RetryableWritesTest do
     assert {:ok, %Mongo.DeleteResult{deleted_count: 3}} = Mongo.delete_many(top, coll, %{"n" => 1}, w: 1, retryable_writes: true)
   end
 
+  test "each retryable write has a transaction number of its own", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 1, "n" => 0})
+    assert {:ok, _} = Mongo.insert_many(top, coll, [%{"_id" => 2}, %{"_id" => 3}])
+    assert {:ok, _} = Mongo.update_one(top, coll, %{"_id" => 1}, %{"$inc" => %{"n" => 1}})
+    assert {:ok, _} = Mongo.replace_one(top, coll, %{"_id" => 2}, %{"n" => 1})
+    assert {:ok, _} = Mongo.find_one_and_update(top, coll, %{"_id" => 1}, %{"$inc" => %{"n" => 1}})
+    assert {:ok, _} = Mongo.delete_one(top, coll, %{"_id" => 3})
+
+    ## each of these writes has an implicit session of its own, so a number is compared together with its session
+    numbers = catcher |> started_commands(coll) |> Enum.map(fn command -> {command[:lsid], command[:txnNumber]} end)
+    assert length(numbers) == 6
+
+    ## a standalone server does not support retryable writes: it is neither a member of a replica set nor a mongos
+    hello = Mongo.command!(top, hello: 1)
+
+    case Map.has_key?(hello, "setName") or hello["msg"] == "isdbgrid" do
+      true ->
+        assert Enum.all?(numbers, fn {_lsid, number} -> match?(%BSON.LongNumber{}, number) end)
+        assert Enum.uniq(numbers) == numbers
+
+      false ->
+        assert Enum.all?(numbers, fn {_lsid, number} -> number == nil end)
+    end
+  end
+
+  test "writes that are not retryable have no transaction number", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_many(top, coll, [%{"n" => 0}, %{"n" => 0}], retryable_writes: false)
+
+    assert {:ok, %Mongo.UpdateResult{modified_count: 2}} = Mongo.update_many(top, coll, %{}, %{"$inc" => %{"n" => 1}}, retryable_writes: true)
+    assert {:ok, %Mongo.UpdateResult{modified_count: 2}} = Mongo.update(top, coll, [%{"q" => %{}, "u" => %{"$inc" => %{"n" => 1}}, "multi" => true}], [])
+    assert {:ok, %Mongo.DeleteResult{deleted_count: 0}} = Mongo.delete_many(top, coll, %{"n" => 7}, retryable_writes: true)
+    assert {:ok, %Mongo.InsertOneResult{acknowledged: false}} = Mongo.insert_one(top, coll, %{"n" => 0}, w: 0)
+
+    assert [nil, nil, nil, nil, nil] = catcher |> started_commands(coll) |> Enum.map(fn command -> command[:txnNumber] end)
+  end
+
+  test "a command of Mongo.command/3 is sent as it is", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert {:ok, %{"n" => 1}} = Mongo.command(top, insert: coll, documents: [%{"n" => 0}])
+
+    assert [nil] = catcher |> started_commands(coll) |> Enum.map(fn command -> command[:txnNumber] end)
+  end
+
+  test "retryable writes are switched off with the option of start_link and of the url", %{catcher: catcher} do
+    coll = unique_collection()
+
+    for opts <- [[url: "mongodb://127.0.0.1:27017/mongodb_test", retryable_writes: false], [url: "mongodb://127.0.0.1:27017/mongodb_test?retryWrites=false"]] do
+      {:ok, top} = Mongo.start_link(opts)
+      assert {:ok, _} = Mongo.insert_one(top, coll, %{"n" => 0})
+      GenServer.stop(top)
+    end
+
+    assert [nil, nil] = catcher |> started_commands(coll) |> Enum.map(fn command -> command[:txnNumber] end)
+  end
+
+  @tag :rs_required
+  test "a write in a transaction is sent with the number of the transaction", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert :ok = Mongo.create(top, coll)
+
+    assert :ok =
+             Mongo.transaction(top, fn ->
+               {:ok, _} = Mongo.insert_one(top, coll, %{"n" => 1})
+               {:ok, _} = Mongo.insert_one(top, coll, %{"n" => 2})
+               :ok
+             end)
+
+    assert [%{txnNumber: number, autocommit: false}, %{txnNumber: number, autocommit: false}] = catcher |> started_commands(coll) |> Enum.map(&Map.new/1)
+    assert {:ok, 2} = Mongo.count_documents(top, coll, %{})
+  end
+
+  @tag :rs_required
+  test "a retry is sent in the same session with the same transaction number", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 1, "n" => 0})
+
+    assert {:ok, _} = Mongo.admin_command(top, retry_once("update"))
+    assert {:ok, %Mongo.UpdateResult{modified_count: 1}} = Mongo.update_one(top, coll, %{"_id" => 1}, %{"$inc" => %{"n" => 1}})
+
+    assert [_insert, %{lsid: lsid, txnNumber: %BSON.LongNumber{} = number}, %{lsid: lsid, txnNumber: number}] = catcher |> started_commands(coll) |> Enum.map(&Map.new/1)
+    assert [:update] = catcher |> EventCatcher.retry_write_events() |> Enum.map(fn event -> event.command_name end)
+    assert %{"n" => 1} = Mongo.find_one(top, coll, %{"_id" => 1})
+  end
+
+  @tag :rs_required
+  test "a retry in an explicit session is sent with the same transaction number", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    {:ok, session} = Mongo.Session.start_session(top, :write, [])
+
+    assert {:ok, _} = Mongo.admin_command(top, retry_once("insert"))
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 1}, session: session)
+    assert :ok = Mongo.Session.end_session(top, session)
+
+    assert [%{lsid: lsid, txnNumber: %BSON.LongNumber{} = number}, %{lsid: lsid, txnNumber: number}] = catcher |> started_commands(coll) |> Enum.map(&Map.new/1)
+  end
+
+  @tag :rs_required
+  test "the error of the first attempt is returned if the retry has written nothing", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    fail_retry_of_insert(top, coll, errorCode: 10_107, errorLabels: ["RetryableWriteError", "NoWritesPerformed"])
+
+    assert {:ok, _} = Mongo.admin_command(top, retry_once("insert"))
+    assert {:error, %Error{code: 6}} = Mongo.insert_one(top, coll, %{"_id" => 1})
+
+    assert [%{txnNumber: number}, %{txnNumber: number}] = catcher |> started_commands(coll) |> Enum.map(&Map.new/1)
+    assert {:ok, 0} = Mongo.count_documents(top, coll, %{})
+  end
+
+  @tag :rs_required
+  test "the error of the retry is returned if it does not say that nothing was written", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    fail_retry_of_insert(top, coll, errorCode: 10_107, errorLabels: ["RetryableWriteError"])
+
+    assert {:ok, _} = Mongo.admin_command(top, retry_once("insert"))
+    assert {:error, %Error{code: 10_107}} = Mongo.insert_one(top, coll, %{"_id" => 1})
+
+    ## a write is sent once more only once
+    assert [%{txnNumber: number}, %{txnNumber: number}] = catcher |> started_commands(coll) |> Enum.map(&Map.new/1)
+  end
+
+  @tag :rs_required
+  test "a write that changes several documents is not sent again", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_many(top, coll, [%{"n" => 0}, %{"n" => 0}])
+
+    assert {:ok, _} = Mongo.admin_command(top, retry_once("update"))
+    assert {:error, %Error{code: 6}} = Mongo.update_many(top, coll, %{}, %{"$inc" => %{"n" => 1}})
+
+    assert {:ok, _} = Mongo.admin_command(top, retry_once("delete"))
+    assert {:error, %Error{code: 6}} = Mongo.delete_many(top, coll, %{})
+
+    assert [] = EventCatcher.retry_write_events(catcher)
+    assert {:ok, 2} = Mongo.count_documents(top, coll, %{"n" => 0})
+  end
+
+  @tag :rs_required
+  test "a write in a transaction is not sent again", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert :ok = Mongo.create(top, coll)
+    assert {:ok, _} = Mongo.admin_command(top, retry_once("insert"))
+
+    ## the error has the label TransientTransactionError: the transaction is run again, the write is not retried on its own
+    assert {:ok, _} = Mongo.transaction(top, fn -> Mongo.insert_one(top, coll, %{"n" => 1}) end)
+    assert [] = EventCatcher.retry_write_events(catcher)
+    assert {:ok, 1} = Mongo.count_documents(top, coll, %{})
+  end
+
+  ## the write commands of the collection that the driver has sent, oldest first
+  defp started_commands(catcher, coll) do
+    catcher
+    |> EventCatcher.events()
+    |> Enum.filter(fn
+      %Mongo.Events.CommandStartedEvent{command: [{name, ^coll} | _]} -> name in [:insert, :update, :delete, :findAndModify]
+      _other -> false
+    end)
+    |> Enum.map(fn event -> event.command end)
+    |> Enum.reverse()
+  end
+
+  ## When the first insert into the collection has failed, the fail point is set again with other data: the retry of the
+  ## insert fails with that. The handler runs in the process of the test, between the two attempts.
+  defp fail_retry_of_insert(top, coll, data) do
+    handler = "retry-#{coll}"
+
+    on_exit(fn ->
+      :telemetry.detach(handler)
+      Mongo.admin_command(top, configureFailPoint: "failCommand", mode: "off")
+    end)
+
+    :telemetry.attach(
+      handler,
+      [:mongodb_driver, :execution],
+      fn _event, _measurements, metadata, _config ->
+        if metadata.command == :insert and metadata.collection == coll do
+          :telemetry.detach(handler)
+          {:ok, _} = Mongo.admin_command(top, configureFailPoint: "failCommand", mode: [times: 1], data: Keyword.put(data, :failCommands, ["insert"]))
+        end
+      end,
+      nil
+    )
+  end
+
   defp retry_once(command) do
     [
       configureFailPoint: "failCommand",

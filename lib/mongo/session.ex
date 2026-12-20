@@ -507,10 +507,21 @@ defmodule Mongo.Session do
   #
   def handle_call_event({:bind_session, cmd, client_opts}, transaction, %Session{conn: conn, opts: opts, wire_version: wire_version, server_session: %ServerSession{session_id: id} = server_session} = data)
       when wire_version >= 6 and transaction in [:no_transaction, :transaction_aborted, :transaction_committed] do
-    ## only if retryable_writes are enabled: each retryable write command gets a transaction number of its own.
-    ## With the number of an earlier command the server would take it for a retry of that command and not apply it.
+    ## a retryable write gets a transaction number of its own: with the number of an earlier command the server would
+    ## take it for a retry of that command and not apply it. `Mongo` asks for the number with `txn_number: :new` and sends
+    ## the same command once more if the write fails with a retryable error. A caller that does not ask gets a number
+    ## if the session was started with `retryable_writes: true`.
+    {txn_number, client_opts} = Keyword.pop(client_opts, :txn_number)
+
+    numbered? =
+      (txn_number == :new or opts[:retryable_writes] == true) and
+        opts[:supports_retryable_writes] == true and
+        opts[:retryable_writes] != false and
+        client_opts[:retryable_writes] != false and
+        retryable_write?(cmd)
+
     {server_session, options} =
-      case opts[:retryable_writes] == true and retryable_write?(cmd) do
+      case numbered? do
         true ->
           server_session = ServerSession.next_txn_num(server_session)
           {server_session, [lsid: %{id: id}, txnNumber: %BSON.LongNumber{value: server_session.txn_num}, readConcern: read_concern(data, Keyword.get(cmd, :readConcern))]}

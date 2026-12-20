@@ -441,7 +441,10 @@ defmodule Mongo.Topology do
 
       ## found
       {:ok, {address, opts}} ->
-        opts = merge_timeout(opts, state.opts)
+        opts =
+          opts
+          |> merge_timeout(state.opts)
+          |> Keyword.put(:supports_retryable_writes, retryable_writes?(state.opts) and supports_retryable_writes?(address, topology))
 
         with {:ok, connection} <- get_connection(address, state),
              wire_version <- wire_version(address, topology),
@@ -550,6 +553,18 @@ defmodule Mongo.Topology do
       {:ok, server} -> server.max_wire_version
       _other -> 0
     end
+  end
+
+  defp supports_retryable_writes?(address, topology) do
+    case Map.fetch(topology.servers, address) do
+      {:ok, server} -> Map.get(server, :supports_retryable_writes, false) == true
+      _other -> false
+    end
+  end
+
+  ## retryable writes are switched off for all calls with `retryable_writes: false` or with `retryWrites=false` in the url
+  defp retryable_writes?(opts) do
+    Keyword.get(opts, :retryable_writes, true) != false and Keyword.get(opts, :retry_writes, true) != false
   end
 
   ##
