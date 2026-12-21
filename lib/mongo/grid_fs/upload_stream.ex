@@ -130,7 +130,7 @@ defmodule Mongo.GridFs.UploadStream do
 
     defp insert_one_chunk_document(topology_pid, collection, file_id, binary, chunk_number, opts) do
       bson_binary = %BSON.Binary{binary: binary}
-      {:ok, _} = Mongo.insert_one(topology_pid, collection, %{files_id: file_id, n: chunk_number, data: bson_binary}, opts)
+      {:ok, _} = topology_pid |> Mongo.insert_one(collection, %{files_id: file_id, n: chunk_number, data: bson_binary}, opts) |> applied()
       chunk_number + 1
     end
 
@@ -142,8 +142,15 @@ defmodule Mongo.GridFs.UploadStream do
         %{_id: file_id, length: length, filename: filename, chunkSize: chunk_size, uploadDate: now(), metadata: metadata}
         |> filter_nils()
 
-      {:ok, _} = Mongo.insert_one(topology_pid, collection, doc, opts)
+      {:ok, _} = topology_pid |> Mongo.insert_one(collection, doc, opts) |> applied()
     end
+
+    ##
+    # The server has executed the insert also if the write concern is not satisfied: the upload goes on as before,
+    # so that the chunks are not left without the files document.
+    #
+    defp applied({:error, %Mongo.WriteConcernError{result: result}}), do: {:ok, result}
+    defp applied(other), do: other
 
     defp now(), do: DateTime.from_unix!(:os.system_time(), :native)
 

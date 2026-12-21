@@ -1,0 +1,189 @@
+defmodule Mongo.WriteConcernErrorTest do
+  use CollectionCase
+
+  alias Mongo.WriteConcernError
+
+  ## A write concern with more nodes than the replica set has: the server applies the write and answers with the
+  ## writeConcernError 100 (UnsatisfiableWriteConcern). These tests need a replica set, one node is enough.
+  @unsatisfiable [w: 9]
+
+  test "insert_one returns the error with the result, the document is stored", %{pid: top} do
+    coll = unique_collection()
+
+    assert {:error, %WriteConcernError{code: 100, code_name: "UnsatisfiableWriteConcern", message: message, error_info: error_info, error_labels: [], result: result}} = Mongo.insert_one(top, coll, %{"_id" => 1}, @unsatisfiable)
+    assert is_binary(message)
+    assert %{"writeConcern" => %{"w" => 9}} = error_info
+    assert %Mongo.InsertOneResult{acknowledged: true, inserted_id: 1} = result
+    assert %{"_id" => 1} = Mongo.find_one(top, coll, %{"_id" => 1})
+  end
+
+  test "insert_many returns the error with the result, the documents are stored", %{pid: top} do
+    coll = unique_collection()
+
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.InsertManyResult{acknowledged: true, inserted_ids: [1, 2]}}} = Mongo.insert_many(top, coll, [%{"_id" => 1}, %{"_id" => 2}], @unsatisfiable)
+    assert {:ok, 2} = Mongo.count_documents(top, coll, %{})
+  end
+
+  test "the update functions return the error with the result, the documents are updated", %{pid: top} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_many(top, coll, [%{"_id" => 1, "n" => 0}, %{"_id" => 2, "n" => 0}])
+
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.UpdateResult{acknowledged: true, matched_count: 1, modified_count: 1, upserted_ids: []}}} =
+             Mongo.update_one(top, coll, %{"_id" => 1}, %{"$inc" => %{"n" => 1}}, @unsatisfiable)
+
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.UpdateResult{matched_count: 2, modified_count: 2}}} = Mongo.update_many(top, coll, %{}, %{"$inc" => %{"n" => 1}}, @unsatisfiable)
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.UpdateResult{matched_count: 1, modified_count: 1}}} = Mongo.replace_one(top, coll, %{"_id" => 2}, %{"n" => 7}, @unsatisfiable)
+
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.UpdateResult{upserted_ids: [3]}}} =
+             Mongo.update_one(top, coll, %{"_id" => 3}, %{"$set" => %{"n" => 3}}, [upsert: true] ++ @unsatisfiable)
+
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.UpdateResult{matched_count: 1, modified_count: 1}}} =
+             Mongo.update(top, coll, [%{"q" => %{"_id" => 1}, "u" => %{"$inc" => %{"n" => 1}}}], @unsatisfiable)
+
+    assert [%{"_id" => 1, "n" => 3}, %{"_id" => 2, "n" => 7}, %{"_id" => 3, "n" => 3}] = top |> Mongo.find(coll, %{}, sort: %{"_id" => 1}) |> Enum.to_list()
+  end
+
+  test "the delete functions return the error with the result, the documents are deleted", %{pid: top} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_many(top, coll, [%{"_id" => 1}, %{"_id" => 2}, %{"_id" => 3}])
+
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.DeleteResult{acknowledged: true, deleted_count: 1}}} = Mongo.delete_one(top, coll, %{"_id" => 1}, @unsatisfiable)
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.DeleteResult{acknowledged: true, deleted_count: 2}}} = Mongo.delete_many(top, coll, %{}, @unsatisfiable)
+    assert {:ok, 0} = Mongo.count_documents(top, coll, %{})
+  end
+
+  test "the find_one_and functions return the error with the result, the document is changed", %{pid: top} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 1, "n" => 0})
+
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.FindAndModifyResult{value: %{"n" => 0}, matched_count: 1, updated_existing: true}}} =
+             Mongo.find_one_and_update(top, coll, %{"_id" => 1}, %{"$inc" => %{"n" => 1}}, @unsatisfiable)
+
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.FindAndModifyResult{value: %{"n" => 1}, matched_count: 1}}} = Mongo.find_one_and_replace(top, coll, %{"_id" => 1}, %{"n" => 5}, @unsatisfiable)
+    assert {:error, %WriteConcernError{code: 100, result: %{"_id" => 1, "n" => 5}}} = Mongo.find_one_and_delete(top, coll, %{"_id" => 1}, @unsatisfiable)
+    assert {:ok, 0} = Mongo.count_documents(top, coll, %{})
+  end
+
+  test "the functions with ! raise the error", %{pid: top} do
+    coll = unique_collection()
+
+    error = assert_raise WriteConcernError, fn -> Mongo.insert_one!(top, coll, %{"_id" => 1}, @unsatisfiable) end
+    assert %WriteConcernError{code: 100, result: %Mongo.InsertOneResult{inserted_id: 1}} = error
+    assert Exception.message(error) =~ "write concern error"
+
+    assert_raise WriteConcernError, fn -> Mongo.insert_many!(top, coll, [%{"_id" => 2}], @unsatisfiable) end
+    assert_raise WriteConcernError, fn -> Mongo.update_one!(top, coll, %{"_id" => 1}, %{"$set" => %{"n" => 1}}, @unsatisfiable) end
+    assert_raise WriteConcernError, fn -> Mongo.update_many!(top, coll, %{}, %{"$set" => %{"n" => 2}}, @unsatisfiable) end
+    assert_raise WriteConcernError, fn -> Mongo.replace_one!(top, coll, %{"_id" => 1}, %{"n" => 3}, @unsatisfiable) end
+    assert_raise WriteConcernError, fn -> Mongo.delete_one!(top, coll, %{"_id" => 1}, @unsatisfiable) end
+    assert_raise WriteConcernError, fn -> Mongo.delete_many!(top, coll, %{}, @unsatisfiable) end
+    assert {:ok, 0} = Mongo.count_documents(top, coll, %{})
+  end
+
+  test "a write with a satisfied write concern and an unacknowledged write return the result", %{pid: top} do
+    coll = unique_collection()
+
+    assert {:ok, %Mongo.InsertOneResult{acknowledged: true, inserted_id: 1}} = Mongo.insert_one(top, coll, %{"_id" => 1}, w: 1)
+    assert {:ok, %Mongo.InsertOneResult{acknowledged: true, inserted_id: 2}} = Mongo.insert_one(top, coll, %{"_id" => 2}, w: "majority")
+    assert {:ok, %Mongo.InsertOneResult{acknowledged: false}} = Mongo.insert_one(top, coll, %{"_id" => 3}, w: 0)
+  end
+
+  test "a write that changes nothing returns the error with its result", %{pid: top} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 1})
+
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.UpdateResult{matched_count: 0, modified_count: 0}}} = Mongo.update_one(top, coll, %{"_id" => 2}, %{"$set" => %{"n" => 1}}, @unsatisfiable)
+    assert {:error, %WriteConcernError{code: 100, result: %Mongo.DeleteResult{deleted_count: 0}}} = Mongo.delete_one(top, coll, %{"_id" => 2}, @unsatisfiable)
+    assert {:error, %WriteConcernError{code: 100, result: nil}} = Mongo.find_one_and_delete(top, coll, %{"_id" => 2}, @unsatisfiable)
+  end
+
+  test "a write in a transaction has no write concern of its own", %{pid: top} do
+    coll = unique_collection()
+    assert :ok = Mongo.create(top, coll)
+
+    assert {:ok, %Mongo.InsertOneResult{inserted_id: 1}} = Mongo.transaction(top, fn -> Mongo.insert_one(top, coll, %{"_id" => 1}, @unsatisfiable) end)
+    assert {:ok, 1} = Mongo.count_documents(top, coll, %{})
+  end
+
+  test "Mongo.Error.has_label/2 knows the labels of the error" do
+    error = %WriteConcernError{code: 91, error_labels: ["RetryableWriteError"]}
+
+    assert Mongo.Error.has_label(error, "RetryableWriteError")
+    refute Mongo.Error.has_label(error, "TransientTransactionError")
+  end
+
+  test "the write error is returned if the server reports both errors", %{pid: top} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 1})
+
+    assert {:ok, %{"writeErrors" => [_error], "writeConcernError" => %{"code" => 100}}} = Mongo.command(top, insert: coll, documents: [%{"_id" => 1}], writeConcern: %{w: 9})
+    assert {:error, %Mongo.WriteError{write_errors: [%{"code" => 11_000}]}} = Mongo.insert_one(top, coll, %{"_id" => 1}, @unsatisfiable)
+  end
+
+  test "Mongo.command/3 returns the reply of the server", %{pid: top} do
+    coll = unique_collection()
+
+    assert {:ok, %{"n" => 1, "writeConcernError" => %{"code" => 100, "codeName" => "UnsatisfiableWriteConcern"}}} = Mongo.command(top, insert: coll, documents: [%{"_id" => 1}], writeConcern: %{w: 9})
+  end
+
+  test "GridFS stores, renames and deletes a file if the write concern is not satisfied", %{pid: top} do
+    bucket = Mongo.GridFs.Bucket.new(top, [name: unique_collection(), chunk_size: 16_384] ++ @unsatisfiable)
+    chunks = Mongo.GridFs.Bucket.chunks_collection_name(bucket)
+    upload_stream = Mongo.GridFs.Upload.open_upload_stream(bucket, "test.txt")
+
+    "./test/data/test.txt" |> File.stream!([], 512) |> Stream.into(upload_stream) |> Stream.run()
+    file_id = upload_stream.id
+
+    assert {:error, %WriteConcernError{code: 100}} = Mongo.insert_one(top, unique_collection(), %{"_id" => 1}, @unsatisfiable)
+    assert %{"filename" => "test.txt"} = Mongo.GridFs.Bucket.find_one(bucket, file_id)
+    assert {:ok, chunk_count} = Mongo.count_documents(top, chunks, %{files_id: file_id})
+    assert chunk_count == 4
+
+    assert {:ok, _} = Mongo.GridFs.Bucket.rename(bucket, file_id, "renamed.txt")
+    assert %{"filename" => "renamed.txt"} = Mongo.GridFs.Bucket.find_one(bucket, file_id)
+
+    assert {:ok, %Mongo.DeleteResult{deleted_count: ^chunk_count}} = Mongo.GridFs.Bucket.delete(bucket, file_id)
+    assert nil == Mongo.GridFs.Bucket.find_one(bucket, file_id)
+    assert {:ok, 0} = Mongo.count_documents(top, chunks, %{files_id: file_id})
+  end
+
+  @tag :rs_required
+  test "the error has the labels of the reply and the write is sent once", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 1, "n" => 0})
+
+    fail_with_write_concern_error(top, "update", 11_602, "InterruptedDueToReplStateChange")
+
+    assert {:error, %WriteConcernError{code: 11_602, code_name: "InterruptedDueToReplStateChange", error_labels: ["RetryableWriteError"], result: %Mongo.UpdateResult{modified_count: 1}}} =
+             Mongo.update_one(top, coll, %{"_id" => 1}, %{"$inc" => %{"n" => 1}})
+
+    assert %{"n" => 1} = Mongo.find_one(top, coll, %{"_id" => 1})
+    assert [] = EventCatcher.retry_write_events(catcher)
+  end
+
+  @tag :rs_required
+  test "Mongo.Migration takes and releases the lock if the write concern is not satisfied", %{pid: top} do
+    Mongo.drop_collection(top, "migrations")
+    opts = [topology: top, collection: "migrations"]
+
+    fail_with_write_concern_error(top, "update", 64, "WriteConcernFailed")
+    assert :locked == Mongo.Migration.lock(opts)
+    assert {:error, :already_locked} == Mongo.Migration.lock(opts)
+
+    fail_with_write_concern_error(top, "update", 64, "WriteConcernFailed")
+    assert :unlocked == Mongo.Migration.unlock(opts)
+    assert {:error, :not_locked} == Mongo.Migration.unlock(opts)
+  end
+
+  ## the server applies the next command with that name and adds the writeConcernError to its reply
+  defp fail_with_write_concern_error(top, command, code, code_name) do
+    on_exit(fn -> Mongo.admin_command(top, configureFailPoint: "failCommand", mode: "off") end)
+
+    assert {:ok, _} =
+             Mongo.admin_command(top,
+               configureFailPoint: "failCommand",
+               mode: [times: 1],
+               data: [failCommands: [command], writeConcernError: [code: code, codeName: code_name, errmsg: "injected"]]
+             )
+  end
+end

@@ -179,6 +179,11 @@ defmodule Mongo.Error do
     Enum.any?(labels, fn l -> l == label end)
   end
 
+  ## Mongo.WriteConcernError is defined below in this file, so its struct cannot be used in a pattern here
+  def has_label(%{__struct__: Mongo.WriteConcernError, error_labels: labels}, label) when is_list(labels) do
+    Enum.any?(labels, fn l -> l == label end)
+  end
+
   def has_label(_other, _label) do
     false
   end
@@ -234,5 +239,45 @@ defmodule Mongo.WriteError do
 
   def message(e) do
     "n: #{e.n}, ok: #{e.ok}, write_errors: #{inspect(e.write_errors)}"
+  end
+end
+
+defmodule Mongo.WriteConcernError do
+  @moduledoc """
+  The server has executed the write, but the write concern is not satisfied.
+
+  The server reports this with `writeConcernError`, for example when it could not replicate the write to enough nodes
+  in time, or when the primary stepped down while the write was waiting for the majority. The write is not undone by
+  this error: what the primary has changed may still reach the other nodes, or it may be rolled back after a failover.
+
+  `:result` is the result that the function returns if the write concern is satisfied, for example the
+  `Mongo.InsertOneResult` of `Mongo.insert_one/4`. It shows what the server has done.
+  """
+  defexception [:message, :code, :code_name, :error_info, :error_labels, :result]
+
+  @type t :: %__MODULE__{
+          message: String.t() | nil,
+          code: number | nil,
+          code_name: String.t() | nil,
+          error_info: map | nil,
+          error_labels: [String.t()],
+          result: term
+        }
+
+  @doc false
+  def new(%{"writeConcernError" => error} = doc, result) do
+    %__MODULE__{
+      message: error["errmsg"],
+      code: error["code"],
+      code_name: error["codeName"],
+      error_info: error["errInfo"],
+      error_labels: doc["errorLabels"] || [],
+      result: result
+    }
+  end
+
+  def message(e) do
+    code = if e.code, do: " #{e.code}"
+    "write concern error: #{e.message}#{code}"
   end
 end
