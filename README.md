@@ -764,9 +764,34 @@ that is rolled back later.
 This applies to `insert_one`, `insert_many`, `update_one`, `update_many`, `replace_one`, `Mongo.update/4`,
 `delete_one`, `delete_many` and the `find_one_and_*` functions. Where a function has a variant with `!`, that variant
 raises the error. If the server reports `writeErrors` as well, the `Mongo.WriteError` is returned.
-`Mongo.command/3` returns the reply of the server as it is, with the field `writeConcernError`. Bulk writes, the
-commit of a transaction, `Mongo.create/3` and `Mongo.rename_collection/4` do not report the error yet, and GridFS
-returns `{:ok, _}` for the upload, the rename and the delete as before.
+`Mongo.command/3` returns the reply of the server as it is, with the field `writeConcernError`. The commit of a
+transaction, `Mongo.create/3` and `Mongo.rename_collection/4` do not report the error yet, and GridFS returns
+`{:ok, _}` for the upload, the rename and the delete as before.
+
+A bulk write returns a `Mongo.BulkWriteResult` and collects these errors in its field `:write_concern_errors`, apart
+from the write errors in `:errors`. There is one `Mongo.WriteConcernError` for each command of the bulk write that
+got such a reply, and its `:result` is `nil`: the counts and ids of the `Mongo.BulkWriteResult` include the writes of
+these commands. An unordered bulk write sends a command for its inserts, one for its updates and one for its deletes,
+an ordered one sends a command for each sequence of the same operation, and a group with more operations than
+`maxWriteBatchSize` is split into several commands. A write concern error does not stop the bulk write. So check
+`:write_concern_errors` as well as `:errors`:
+
+```elixir
+result = Mongo.BulkWrite.write(top, bulk, w: "majority", wtimeout: 500)
+
+case result do
+  %Mongo.BulkWriteResult{errors: [], write_concern_errors: []} -> :ok
+  %Mongo.BulkWriteResult{errors: [_ | _] = errors} -> {:error, errors}
+  %Mongo.BulkWriteResult{write_concern_errors: errors} -> {:error, errors}
+  {:error, error} -> {:error, error}
+end
+```
+
+In this example the write errors come first, as with a single write. The last clause is for a bulk write that could
+not be started, for example without a server for writes.
+
+The streaming functions `Mongo.UnorderedBulk.write/5` and `Mongo.OrderedBulk.write/5` return a stream of these results,
+so the errors are only seen if the results of the stream are read.
 
 ## Migration
 

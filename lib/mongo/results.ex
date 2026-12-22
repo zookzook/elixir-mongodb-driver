@@ -104,6 +104,8 @@ defmodule Mongo.BulkWriteResult do
     * `:upserted_ids` - If the operation was an upsert, the upserted ids
     * `:inserted_ids` - If the operation was an insert, the inserted ids
     * `:errors` - If the operation results in an error, the error is collected
+    * `:write_concern_errors` - The `Mongo.WriteConcernError` of each command that the server has executed without
+      satisfying the write concern. The counts and ids above include the writes of these commands.
 
   """
 
@@ -116,7 +118,8 @@ defmodule Mongo.BulkWriteResult do
           upserted_count: non_neg_integer,
           upserted_ids: list(BSON.ObjectId.t()),
           inserted_ids: list(BSON.ObjectId.t()),
-          errors: list(map)
+          errors: list(map),
+          write_concern_errors: list(Mongo.WriteConcernError.t())
         }
 
   alias Mongo.BulkWriteResult
@@ -129,7 +132,8 @@ defmodule Mongo.BulkWriteResult do
             upserted_count: 0,
             inserted_ids: [],
             upserted_ids: [],
-            errors: []
+            errors: [],
+            write_concern_errors: []
 
   def insert_result(count, ids, errors) do
     ids = Enum.reduce(errors, ids, fn error, ids -> filter_ids(ids, error) end)
@@ -170,7 +174,8 @@ defmodule Mongo.BulkWriteResult do
       upserted_count: src.upserted_count + dest.upserted_count,
       inserted_ids: src.inserted_ids ++ dest.inserted_ids,
       upserted_ids: src.upserted_ids ++ dest.upserted_ids,
-      errors: src.errors ++ dest.errors
+      errors: src.errors ++ dest.errors,
+      write_concern_errors: src.write_concern_errors ++ dest.write_concern_errors
     }
   end
 

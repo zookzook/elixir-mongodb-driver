@@ -180,6 +180,12 @@ defmodule Mongo.BulkWrite do
 
   If a group (inserts, updates or deletes) exceeds the limit `maxWriteBatchSize` it will be split into chunks.
   Everything is done in memory, so this use case is limited by memory. A better approach seems to use streaming bulk writes.
+
+  ## Errors
+  The write errors and the errors of failed commands are collected in `:errors` of the `Mongo.BulkWriteResult`. The bulk
+  write stops after the group (unordered) or the sequence (ordered) with such an error. If the server has executed a
+  command without satisfying the write concern, the `Mongo.WriteConcernError` is collected in `:write_concern_errors`,
+  and the bulk write goes on.
   """
   @spec write(GenServer.server(), UnorderedBulk.t() | OrderedBulk.t(), Keyword.t()) :: Mongo.BulkWriteResult.t()
   def write(topology_pid, bulk, opts \\ [])
@@ -312,8 +318,8 @@ defmodule Mongo.BulkWrite do
   defp collect({docs, ids}, :insert) do
     docs
     |> Enum.map(fn
-      {:ok, %{"n" => n} = doc} -> BulkWriteResult.insert_result(n, ids, doc["writeErrors"] || [])
-      {:ok, _other} -> BulkWriteResult.empty()
+      {:ok, %{"n" => n} = doc} -> check_write_concern(BulkWriteResult.insert_result(n, ids, doc["writeErrors"] || []), doc)
+      {:ok, other} -> check_write_concern(BulkWriteResult.empty(), other)
       {:error, reason} -> BulkWriteResult.error(reason)
     end)
     |> BulkWriteResult.reduce()
@@ -324,13 +330,13 @@ defmodule Mongo.BulkWrite do
     |> Enum.map(fn
       {:ok, %{"n" => n, "nModified" => modified, "upserted" => ids} = doc} ->
         l = length(ids)
-        BulkWriteResult.update_result(n - l, modified, l, filter_upsert_ids(ids), doc["writeErrors"] || [])
+        check_write_concern(BulkWriteResult.update_result(n - l, modified, l, filter_upsert_ids(ids), doc["writeErrors"] || []), doc)
 
       {:ok, %{"n" => matched, "nModified" => modified} = doc} ->
-        BulkWriteResult.update_result(matched, modified, 0, [], doc["writeErrors"] || [])
+        check_write_concern(BulkWriteResult.update_result(matched, modified, 0, [], doc["writeErrors"] || []), doc)
 
-      {:ok, _other} ->
-        BulkWriteResult.empty()
+      {:ok, other} ->
+        check_write_concern(BulkWriteResult.empty(), other)
 
       {:error, reason} ->
         BulkWriteResult.error(reason)
@@ -341,12 +347,19 @@ defmodule Mongo.BulkWrite do
   defp collect(docs, :delete) do
     docs
     |> Enum.map(fn
-      {:ok, %{"n" => n} = doc} -> BulkWriteResult.delete_result(n, doc["writeErrors"] || [])
-      {:ok, _other} -> BulkWriteResult.empty()
+      {:ok, %{"n" => n} = doc} -> check_write_concern(BulkWriteResult.delete_result(n, doc["writeErrors"] || []), doc)
+      {:ok, other} -> check_write_concern(BulkWriteResult.empty(), other)
       {:error, reason} -> BulkWriteResult.error(reason)
     end)
     |> BulkWriteResult.reduce()
   end
+
+  ##
+  # The server has executed the command, but reports with `writeConcernError` that the write concern is not satisfied.
+  # The error is collected apart from the write errors, and the bulk write goes on.
+  #
+  defp check_write_concern(result, %{"writeConcernError" => _error} = doc), do: %BulkWriteResult{result | write_concern_errors: [Mongo.WriteConcernError.new(doc, nil)]}
+  defp check_write_concern(result, _doc), do: result
 
   defp filter_upsert_ids([_ | _] = upserted), do: Enum.map(upserted, fn doc -> doc["_id"] end)
   defp filter_upsert_ids(_), do: []

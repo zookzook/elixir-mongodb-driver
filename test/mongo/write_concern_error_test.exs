@@ -120,6 +120,80 @@ defmodule Mongo.WriteConcernErrorTest do
     assert {:error, %Mongo.WriteError{write_errors: [%{"code" => 11_000}]}} = Mongo.insert_one(top, coll, %{"_id" => 1}, @unsatisfiable)
   end
 
+  test "an ordered bulk write collects the error of each command and goes on", %{pid: top} do
+    coll = unique_collection()
+
+    bulk =
+      coll
+      |> Mongo.OrderedBulk.new()
+      |> Mongo.OrderedBulk.insert_one(%{"_id" => 1, "n" => 0})
+      |> Mongo.OrderedBulk.insert_one(%{"_id" => 2, "n" => 0})
+      |> Mongo.OrderedBulk.update_one(%{"_id" => 1}, %{"$inc" => %{"n" => 1}})
+      |> Mongo.OrderedBulk.delete_one(%{"_id" => 2})
+      |> Mongo.OrderedBulk.insert_one(%{"_id" => 3, "n" => 0})
+
+    assert %Mongo.BulkWriteResult{acknowledged: true, errors: [], write_concern_errors: errors, inserted_count: 3, inserted_ids: [1, 2, 3], matched_count: 1, modified_count: 1, deleted_count: 1} = Mongo.BulkWrite.write(top, bulk, @unsatisfiable)
+    assert [%WriteConcernError{code: 100, code_name: "UnsatisfiableWriteConcern", error_labels: [], result: nil}, %WriteConcernError{code: 100}, %WriteConcernError{code: 100}, %WriteConcernError{code: 100}] = errors
+    assert [%{"_id" => 1, "n" => 1}, %{"_id" => 3, "n" => 0}] = top |> Mongo.find(coll, %{}, sort: %{"_id" => 1}) |> Enum.to_list()
+  end
+
+  test "an unordered bulk write collects the error of each command and goes on", %{pid: top} do
+    coll = unique_collection()
+    assert {:ok, _} = Mongo.insert_many(top, coll, [%{"_id" => 1, "n" => 0}, %{"_id" => 2, "n" => 0}])
+
+    bulk =
+      coll
+      |> Mongo.UnorderedBulk.new()
+      |> Mongo.UnorderedBulk.insert_one(%{"_id" => 3, "n" => 0})
+      |> Mongo.UnorderedBulk.update_one(%{"_id" => 1}, %{"$inc" => %{"n" => 1}})
+      |> Mongo.UnorderedBulk.update_one(%{"_id" => 4}, %{"$set" => %{"n" => 0}}, upsert: true)
+      |> Mongo.UnorderedBulk.delete_one(%{"_id" => 2})
+
+    assert %Mongo.BulkWriteResult{errors: [], write_concern_errors: errors, inserted_count: 1, inserted_ids: [3], matched_count: 1, modified_count: 1, upserted_count: 1, upserted_ids: [4], deleted_count: 1} =
+             Mongo.BulkWrite.write(top, bulk, @unsatisfiable)
+
+    assert [%WriteConcernError{code: 100}, %WriteConcernError{code: 100}, %WriteConcernError{code: 100}] = errors
+    assert [%{"_id" => 1, "n" => 1}, %{"_id" => 3, "n" => 0}, %{"_id" => 4, "n" => 0}] = top |> Mongo.find(coll, %{}, sort: %{"_id" => 1}) |> Enum.to_list()
+  end
+
+  test "a bulk write keeps the write errors apart and stops at them as before", %{pid: top} do
+    coll = unique_collection()
+
+    bulk =
+      coll
+      |> Mongo.OrderedBulk.new()
+      |> Mongo.OrderedBulk.insert_one(%{"_id" => 1})
+      |> Mongo.OrderedBulk.insert_one(%{"_id" => 1})
+      |> Mongo.OrderedBulk.delete_one(%{"_id" => 1})
+
+    assert %Mongo.BulkWriteResult{errors: [%{"code" => 11_000}], write_concern_errors: [%WriteConcernError{code: 100}], inserted_count: 1, inserted_ids: [1], deleted_count: 0} = Mongo.BulkWrite.write(top, bulk, @unsatisfiable)
+    assert {:ok, 1} = Mongo.count_documents(top, coll, %{})
+  end
+
+  test "a bulk write with a satisfied write concern, an unacknowledged one and one in a transaction have no error", %{pid: top} do
+    coll = unique_collection()
+    bulk = fn id -> coll |> Mongo.UnorderedBulk.new() |> Mongo.UnorderedBulk.insert_one(%{"_id" => id}) end
+
+    assert %Mongo.BulkWriteResult{errors: [], write_concern_errors: [], inserted_count: 1} = Mongo.BulkWrite.write(top, bulk.(1), w: 1)
+    assert %Mongo.BulkWriteResult{acknowledged: false, errors: [], write_concern_errors: []} = Mongo.BulkWrite.write(top, bulk.(2), w: 0)
+    assert {:ok, %Mongo.BulkWriteResult{errors: [], write_concern_errors: [], inserted_count: 1}} = Mongo.transaction(top, fn -> {:ok, Mongo.BulkWrite.write(top, bulk.(3), @unsatisfiable)} end)
+    assert {:ok, 3} = Mongo.count_documents(top, coll, %{})
+  end
+
+  test "a stream of bulk writes has the errors in each result", %{pid: top} do
+    coll = unique_collection()
+
+    ops = fn ids -> Stream.map(ids, fn i -> Mongo.BulkOps.get_insert_one(%{"_id" => i}) end) end
+
+    for results <- [ops.(1..5) |> Mongo.UnorderedBulk.write(top, coll, 2, @unsatisfiable) |> Enum.to_list(), ops.(6..10) |> Mongo.OrderedBulk.write(top, coll, 2, @unsatisfiable) |> Enum.to_list()] do
+      assert 3 == length(results)
+      assert Enum.all?(results, fn result -> match?(%Mongo.BulkWriteResult{errors: [], write_concern_errors: [%WriteConcernError{code: 100}]}, result) end)
+      assert 5 == results |> Enum.map(& &1.inserted_count) |> Enum.sum()
+    end
+
+    assert {:ok, 10} = Mongo.count_documents(top, coll, %{})
+  end
+
   test "Mongo.command/3 returns the reply of the server", %{pid: top} do
     coll = unique_collection()
 
@@ -159,6 +233,29 @@ defmodule Mongo.WriteConcernErrorTest do
 
     assert %{"n" => 1} = Mongo.find_one(top, coll, %{"_id" => 1})
     assert [] = EventCatcher.retry_write_events(catcher)
+  end
+
+  @tag :rs_required
+  test "a bulk write has the error of the one command that got it", %{pid: top} do
+    coll = unique_collection()
+
+    bulk =
+      coll
+      |> Mongo.OrderedBulk.new()
+      |> Mongo.OrderedBulk.insert_one(%{"_id" => 1, "n" => 0})
+      |> Mongo.OrderedBulk.update_one(%{"_id" => 1}, %{"$inc" => %{"n" => 1}})
+      |> Mongo.OrderedBulk.delete_one(%{"_id" => 1})
+
+    fail_with_write_concern_error(top, "update", 64, "WriteConcernFailed")
+
+    assert %Mongo.BulkWriteResult{errors: [], write_concern_errors: errors, inserted_count: 1, modified_count: 1, deleted_count: 1} = Mongo.BulkWrite.write(top, bulk)
+    assert [%WriteConcernError{code: 64, code_name: "WriteConcernFailed", error_labels: [], result: nil}] = errors
+    assert {:ok, 0} = Mongo.count_documents(top, coll, %{})
+
+    ## the errors are in the order of the commands
+    fail_with_write_concern_error(top, "update", 64, "WriteConcernFailed")
+
+    assert %Mongo.BulkWriteResult{errors: [], write_concern_errors: [%WriteConcernError{code: 100}, %WriteConcernError{code: 64}, %WriteConcernError{code: 100}]} = Mongo.BulkWrite.write(top, bulk, @unsatisfiable)
   end
 
   @tag :rs_required
