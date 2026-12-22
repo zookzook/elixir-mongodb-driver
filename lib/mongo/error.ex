@@ -252,6 +252,9 @@ defmodule Mongo.WriteConcernError do
 
   `:result` is the result that the function returns if the write concern is satisfied, for example the
   `Mongo.InsertOneResult` of `Mongo.insert_one/4`. It shows what the server has done.
+
+  A bulk write collects these errors in `:write_concern_errors` of the `Mongo.BulkWriteResult`. Their `:result` is
+  `nil`, because the counts and ids of the bulk write are in the `Mongo.BulkWriteResult`.
   """
   defexception [:message, :code, :code_name, :error_info, :error_labels, :result]
 
