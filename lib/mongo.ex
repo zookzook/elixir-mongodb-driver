@@ -593,6 +593,7 @@ defmodule Mongo do
   # error contains the result that the function returns otherwise.
   #
   defp check_write_concern({:ok, result}, %{"writeConcernError" => _error} = doc), do: {:error, Mongo.WriteConcernError.new(doc, result)}
+  defp check_write_concern(:ok, %{"writeConcernError" => _error} = doc), do: {:error, Mongo.WriteConcernError.new(doc, :ok)}
   defp check_write_concern(result, _doc), do: result
 
   defp should_return_new(:after), do: true
@@ -1394,8 +1395,11 @@ defmodule Mongo do
 
   @doc """
   Explicitly creates a collection or view.
+
+  If the server has executed the command without satisfying the write concern, the function returns
+  `{:error, %Mongo.WriteConcernError{}}` with `:ok` as `:result`.
   """
-  @spec create(GenServer.server(), collection, Keyword.t()) :: :ok | {:error, Mongo.Error.t()}
+  @spec create(GenServer.server(), collection, Keyword.t()) :: :ok | {:error, Mongo.Error.t()} | {:error, Mongo.WriteConcernError.t()}
   def create(topology_pid, coll, opts \\ []) do
     cmd =
       [
@@ -1416,16 +1420,19 @@ defmodule Mongo do
       ]
       |> filter_nils()
 
-    with {:ok, _doc} <- issue_command(topology_pid, cmd, :write, Keyword.put_new(opts, :compression, true)) do
-      :ok
+    with {:ok, doc} <- issue_command(topology_pid, cmd, :write, Keyword.put_new(opts, :compression, true)) do
+      check_write_concern(:ok, doc)
     end
   end
 
   @doc """
   Changes the name of an existing collection. Specify collection names to rename_collection in the form of a
   complete namespace (<database>.<collection>).
+
+  If the server has executed the command without satisfying the write concern, the function returns
+  `{:error, %Mongo.WriteConcernError{}}` with `:ok` as `:result`.
   """
-  @spec rename_collection(GenServer.server(), collection, collection, Keyword.t()) :: :ok | {:error, Mongo.Error.t()}
+  @spec rename_collection(GenServer.server(), collection, collection, Keyword.t()) :: :ok | {:error, Mongo.Error.t()} | {:error, Mongo.WriteConcernError.t()}
   def rename_collection(topology_pid, collection, to, opts \\ []) do
     cmd =
       [
@@ -1437,8 +1444,8 @@ defmodule Mongo do
       ]
       |> filter_nils()
 
-    with {:ok, _} <- admin_command(topology_pid, cmd) do
-      :ok
+    with {:ok, doc} <- admin_command(topology_pid, cmd) do
+      check_write_concern(:ok, doc)
     end
   end
 
