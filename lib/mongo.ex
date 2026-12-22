@@ -71,7 +71,7 @@ defmodule Mongo do
   @type conn :: DbConnection.Conn
   @type collection :: String.t()
   @type cursor :: Mongo.Cursor.t()
-  @type result(t) :: {:ok, t} | {:error, Mongo.Error.t()} | {:error, Mongo.WriteError.t()}
+  @type result(t) :: {:ok, t} | {:error, Mongo.Error.t()} | {:error, Mongo.WriteError.t()} | {:error, Mongo.WriteConcernError.t()}
   @type result!(t) :: t
 
   defmacrop bangify(result) do
@@ -521,6 +521,7 @@ defmodule Mongo do
          updated_existing: doc["lastErrorObject"]["updatedExisting"],
          upserted_id: doc["lastErrorObject"]["upserted"]
        }}
+      |> check_write_concern(doc)
     end
   end
 
@@ -583,8 +584,16 @@ defmodule Mongo do
          updated_existing: doc["lastErrorObject"]["updatedExisting"],
          upserted_id: doc["lastErrorObject"]["upserted"]
        }}
+      |> check_write_concern(doc)
     end
   end
+
+  ##
+  # The server has applied the write, but reports with `writeConcernError` that the write concern is not satisfied. The
+  # error contains the result that the function returns otherwise.
+  #
+  defp check_write_concern({:ok, result}, %{"writeConcernError" => _error} = doc), do: {:error, Mongo.WriteConcernError.new(doc, result)}
+  defp check_write_concern(result, _doc), do: result
 
   defp should_return_new(:after), do: true
   defp should_return_new(:before), do: false
@@ -623,7 +632,7 @@ defmodule Mongo do
       |> Keyword.drop(~w(max_time projection sort collation)a)
       |> Keyword.put_new(:compression, true)
 
-    with {:ok, doc} <- issue_command(topology_pid, cmd, :write, opts), do: {:ok, doc["value"]}
+    with {:ok, doc} <- issue_command(topology_pid, cmd, :write, opts), do: check_write_concern({:ok, doc["value"]}, doc)
   end
 
   @doc false
@@ -889,7 +898,7 @@ defmodule Mongo do
         _ ->
           case acknowledged?(write_concern) do
             false -> {:ok, %Mongo.InsertOneResult{acknowledged: false}}
-            true -> {:ok, %Mongo.InsertOneResult{inserted_id: id}}
+            true -> check_write_concern({:ok, %Mongo.InsertOneResult{inserted_id: id}}, doc)
           end
       end
     end
@@ -940,10 +949,10 @@ defmodule Mongo do
       {:ok, %{"writeErrors" => _} = doc} ->
         {:error, %Mongo.WriteError{n: doc["n"], ok: doc["ok"], write_errors: doc["writeErrors"]}}
 
-      {:ok, _doc} ->
+      {:ok, doc} ->
         case acknowledged?(write_concern) do
           false -> {:ok, %Mongo.InsertManyResult{acknowledged: false}}
-          true -> {:ok, %Mongo.InsertManyResult{inserted_ids: ids}}
+          true -> check_write_concern({:ok, %Mongo.InsertManyResult{inserted_ids: ids}}, doc)
         end
 
       _ ->
@@ -1020,7 +1029,7 @@ defmodule Mongo do
         %{"ok" => _ok, "n" => n} ->
           case acknowledged?(write_concern) do
             false -> {:ok, %Mongo.DeleteResult{acknowledged: false}}
-            true -> {:ok, %Mongo.DeleteResult{deleted_count: n}}
+            true -> check_write_concern({:ok, %Mongo.DeleteResult{deleted_count: n}}, doc)
           end
 
         _ ->
@@ -1206,6 +1215,7 @@ defmodule Mongo do
              modified_count: n_modified,
              upserted_ids: filter_upsert_ids(doc["upserted"])
            }}
+          |> check_write_concern(doc)
 
         %{"ok" => ok} when ok == 1 ->
           {:ok, %Mongo.UpdateResult{acknowledged: false}}
@@ -1283,12 +1293,13 @@ defmodule Mongo do
                  modified_count: n_modified,
                  upserted_ids: filter_upsert_ids(upserted)
                }}
+              |> check_write_concern(doc)
           end
 
         %{"n" => n, "nModified" => n_modified} ->
           case acknowledged?(write_concern) do
             false -> {:ok, %Mongo.UpdateResult{acknowledged: false}}
-            true -> {:ok, %Mongo.UpdateResult{matched_count: n, modified_count: n_modified}}
+            true -> check_write_concern({:ok, %Mongo.UpdateResult{matched_count: n, modified_count: n_modified}}, doc)
           end
 
         _ ->

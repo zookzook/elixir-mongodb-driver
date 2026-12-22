@@ -732,6 +732,42 @@ Earlier versions of the driver also sent a failed write once more, but without a
 server can recognise the retry, so the server applied the write twice if the first attempt had succeeded. That included
 `update_many` and `delete_many`, and after a "not primary" error also the writes with `retryable_writes: false`.
 
+## Write Concern Errors
+
+The server can execute a write and still report that the write concern is not satisfied, for example if the write did
+not reach enough nodes within `wtimeout`, or if the primary stepped down while the write was waiting for the majority.
+The functions for a single write return this as an error. If the write does not reach the majority within `wtimeout`:
+
+```elixir
+Mongo.insert_one(top, "dogs", %{name: "Greta"}, w: "majority", wtimeout: 500)
+
+{:error,
+ %Mongo.WriteConcernError{
+   message: "waiting for replication timed out",
+   code: 64,
+   code_name: "WriteConcernFailed",
+   error_info: %{"wtimeout" => true, ...},
+   error_labels: [],
+   result: %Mongo.InsertOneResult{acknowledged: true, inserted_id: #BSON.ObjectId<...>}
+ }}
+```
+
+The name of the code depends on the version of the server (newer versions such as MongoDB 9.0 call it
+`WriteConcernTimeout`), so match on `code`.
+
+The error does not mean that nothing was written. The server has executed the write, and `:result` is the result
+that the function returns otherwise: it shows what the server has done. That may still reach the other nodes, or it
+may be rolled back after a failover. So do not simply repeat an insert or an update with `$inc` after this error,
+because the first one may still be there. A read from the primary does not settle it either: it can return a write
+that is rolled back later.
+
+This applies to `insert_one`, `insert_many`, `update_one`, `update_many`, `replace_one`, `Mongo.update/4`,
+`delete_one`, `delete_many` and the `find_one_and_*` functions. Where a function has a variant with `!`, that variant
+raises the error. If the server reports `writeErrors` as well, the `Mongo.WriteError` is returned.
+`Mongo.command/3` returns the reply of the server as it is, with the field `writeConcernError`. Bulk writes, the
+commit of a transaction, `Mongo.create/3` and `Mongo.rename_collection/4` do not report the error yet, and GridFS
+returns `{:ok, _}` for the upload, the rename and the delete as before.
+
 ## Migration
 
 Despite the schema-free approach, migration is still desirable. Migrations are used to maintain the indexes

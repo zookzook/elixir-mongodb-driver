@@ -53,7 +53,7 @@ defmodule Mongo.Migration do
     query = %{_id: "lock", used: false}
     set = %{"$set": %{used: true}}
 
-    case Mongo.update_one(topology, collection, query, set, collection_opts) do
+    case topology |> Mongo.update_one(collection, query, set, collection_opts) |> applied() do
       {:ok, %{modified_count: 1}} ->
         IO.puts("🔒 #{collection} locked")
         :locked
@@ -74,7 +74,7 @@ defmodule Mongo.Migration do
     set = %{"$set": %{used: false}}
     collection_opts = get_database_opts(opts)
 
-    case Mongo.update_one(topology, collection, query, set, collection_opts) do
+    case topology |> Mongo.update_one(collection, query, set, collection_opts) |> applied() do
       {:ok, %{modified_count: 1}} ->
         IO.puts("🔓 #{collection} unlocked")
         :unlocked
@@ -83,6 +83,12 @@ defmodule Mongo.Migration do
         {:error, :not_locked}
     end
   end
+
+  ##
+  # The server has applied the update also if the write concern is not satisfied: the lock is taken or released then.
+  #
+  defp applied({:error, %Mongo.WriteConcernError{result: result}}), do: {:ok, result}
+  defp applied(other), do: other
 
   defp run_up(version, mod, opts) do
     topology = get_config(opts)[:topology]

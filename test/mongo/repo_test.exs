@@ -328,6 +328,17 @@ defmodule Mongo.RepoTest do
     end
   end
 
+  describe "a write concern that is not satisfied" do
+    test "insert/2 and delete/2 return the error of the driver" do
+      post = Post.new() |> Map.put(:title, "test")
+
+      assert {:error, %Mongo.WriteConcernError{code: 100, result: %Mongo.InsertOneResult{inserted_id: id}}} = MyRepo.insert(post, w: 9)
+      assert %Post{title: "test"} = stored = MyRepo.get(Post, id)
+      assert {:error, %Mongo.WriteConcernError{code: 100, result: %Mongo.DeleteResult{deleted_count: 1}}} = MyRepo.delete(stored, w: 9)
+      assert_raise Mongo.WriteConcernError, fn -> MyRepo.insert!(post, w: 9) end
+    end
+  end
+
   describe "insert!/2" do
     test "inserts a new document" do
       %Post{title: "test"} =

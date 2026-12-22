@@ -76,7 +76,7 @@ defmodule Mongo.GridFs.Bucket do
     query = %{_id: file_id}
     update = %{"$set" => %{filename: new_filename}}
     collection = files_collection_name(bucket)
-    {:ok, _doc} = Mongo.find_one_and_update(topology_pid, collection, query, update, opts)
+    {:ok, _doc} = topology_pid |> Mongo.find_one_and_update(collection, query, update, opts) |> applied()
   end
 
   @doc """
@@ -92,12 +92,19 @@ defmodule Mongo.GridFs.Bucket do
   def delete(%Bucket{topology_pid: topology_pid, opts: opts} = bucket, %BSON.ObjectId{} = oid) do
     # first delete files document
     collection = files_collection_name(bucket)
-    {:ok, %Mongo.DeleteResult{deleted_count: _}} = Mongo.delete_one(topology_pid, collection, %{_id: oid}, opts)
+    {:ok, %Mongo.DeleteResult{deleted_count: _}} = topology_pid |> Mongo.delete_one(collection, %{_id: oid}, opts) |> applied()
 
     # then delete all chunk documents
     collection = chunks_collection_name(bucket)
-    {:ok, %Mongo.DeleteResult{deleted_count: _}} = Mongo.delete_many(topology_pid, collection, %{files_id: oid}, opts)
+    {:ok, %Mongo.DeleteResult{deleted_count: _}} = topology_pid |> Mongo.delete_many(collection, %{files_id: oid}, opts) |> applied()
   end
+
+  ##
+  # The server has executed the write also if the write concern is not satisfied: `delete/2` goes on as before, so
+  # that the chunks are not left without their files document, and `rename/3` returns `{:ok, _}` as before.
+  #
+  defp applied({:error, %Mongo.WriteConcernError{result: result}}), do: {:ok, result}
+  defp applied(other), do: other
 
   @doc """
   Drops the files and chunks collections associated with
