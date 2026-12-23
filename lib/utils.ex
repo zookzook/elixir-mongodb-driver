@@ -22,15 +22,19 @@ defmodule Mongo.Utils do
   defp assign_id([{_, _} | _] = keyword) do
     case Keyword.take(keyword, [:_id, "_id"]) do
       [{_key, id} | _] when id != nil -> {id, keyword}
-      [] -> add_id(keyword)
+      _no_id -> keyword |> drop_nil_id() |> add_id()
     end
   end
 
   defp assign_id(map) when is_map(map) do
     map
     |> Map.to_list()
+    |> drop_nil_id()
     |> add_id()
   end
+
+  ## a new ID replaces an `_id` that is `nil`: the server does not accept a document with two of them
+  defp drop_nil_id(doc), do: Enum.reject(doc, fn {key, _value} -> key in [:_id, "_id"] end)
 
   ##
   # Inserts an ID to the document. A distinction is made as to whether binaries or atoms are used as keys.

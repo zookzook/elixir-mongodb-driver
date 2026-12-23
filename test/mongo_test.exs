@@ -713,4 +713,16 @@ defmodule Mongo.Test do
   def test_insert_4(_top, _coll) do
     Mongo.abort_transaction(:many_reasons)
   end
+
+  test "insert a document with an _id that is nil", c do
+    coll = unique_collection()
+    docs = [%{_id: nil, foo: 1}, %{"_id" => nil, "foo" => 1}, [_id: nil, foo: 1], %{_id: nil}]
+
+    for doc <- docs do
+      assert {:ok, %Mongo.InsertOneResult{inserted_id: %BSON.ObjectId{} = id}} = Mongo.insert_one(c.pid, coll, doc)
+      assert %{"_id" => ^id} = Mongo.find_one(c.pid, coll, %{_id: id})
+    end
+
+    assert {:ok, %Mongo.InsertManyResult{inserted_ids: [%BSON.ObjectId{}, %BSON.ObjectId{}, %BSON.ObjectId{}, %BSON.ObjectId{}]}} = Mongo.insert_many(c.pid, coll, docs)
+  end
 end
