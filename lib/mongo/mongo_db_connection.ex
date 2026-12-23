@@ -222,7 +222,7 @@ defmodule Mongo.MongoDBConnection do
   end
 
   defp hand_shake(opts, state) do
-    cmd = handshake_command(state, client(opts[:appname] || "elixir-driver"), Keyword.get(opts, :compressors, []))
+    cmd = handshake_command(state, client(opts[:appname]), Keyword.get(opts, :compressors, []))
 
     case Utils.command(-1, cmd, state) do
       {:ok, _flags, %{"ok" => ok, "maxWireVersion" => version} = response} when ok == 1 ->
@@ -238,6 +238,25 @@ defmodule Mongo.MongoDBConnection do
       {:disconnect, _, _} = error ->
         error
     end
+  end
+
+  ## the server refuses a connection with a longer application name
+  @max_app_name_size 128
+
+  ## the handshake has no application unless the user has set a name
+  defp put_application(metadata, nil), do: metadata
+  defp put_application(metadata, app_name), do: Map.put(metadata, :application, %{name: limit_app_name(app_name)})
+
+  defp limit_app_name(app_name) do
+    app_name
+    |> to_string()
+    |> String.codepoints()
+    |> Enum.reduce_while("", fn codepoint, acc ->
+      case byte_size(acc) + byte_size(codepoint) <= @max_app_name_size do
+        true -> {:cont, acc <> codepoint}
+        false -> {:halt, acc}
+      end
+    end)
   end
 
   defp client(app_name) do
@@ -260,9 +279,6 @@ defmodule Mongo.MongoDBConnection do
     type = elem(:os.type(), 1)
 
     %{
-      client: %{
-        application: %{name: app_name}
-      },
       driver: %{
         name: "mongodb_driver",
         version: driver_version
@@ -275,6 +291,7 @@ defmodule Mongo.MongoDBConnection do
       },
       platform: platform
     }
+    |> put_application(app_name)
   end
 
   defp get_architecture() do

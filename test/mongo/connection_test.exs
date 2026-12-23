@@ -205,4 +205,19 @@ defmodule Mongo.ConnectionTest do
 
     assert %{"foo" => 42} = Mongo.find_one(pid, coll, %{"$where" => "sleep(500) || true"})
   end
+
+  test "the server knows the name of the application" do
+    long_name = String.duplicate("ä", 100)
+
+    for {opts, name} <- [
+          {[appname: "my-app"], "my-app"},
+          ## the server accepts up to 128 bytes
+          {[appname: long_name], String.duplicate("ä", 64)}
+        ] do
+      assert {:ok, top} = Mongo.start_link(Keyword.merge([hostname: "localhost", database: "mongodb_test"], opts))
+      pipeline = [%{"$currentOp" => %{allUsers: true, idleConnections: true}}, %{"$match" => %{"appName" => name}}]
+      assert {:ok, %{"cursor" => %{"firstBatch" => [_ | _]}}} = Mongo.admin_command(top, aggregate: 1, pipeline: pipeline, cursor: %{})
+      GenServer.stop(top)
+    end
+  end
 end
