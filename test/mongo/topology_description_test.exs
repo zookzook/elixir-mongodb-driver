@@ -145,4 +145,61 @@ defmodule Mongo.TopologyDescriptionTest do
     assert {:ok, {_, opts}} = TopologyDescription.select_servers(single_with_repl_set(), :read, [])
     assert :primaryPreferred = Keyword.get(opts, :read_preference) |> Map.get(:mode)
   end
+
+  describe "max_staleness_ms" do
+    @secondary_a "localhost:27019"
+    @secondary_b "localhost:27020"
+
+    test "the lag of the secondary is measured against the primary" do
+      ## the clock of the client is 60 seconds ahead, and both secondaries are up to date
+      topology =
+        repl_set_with_master()
+        |> put_dates(%{"localhost:27018" => ~U[2026-01-01 12:00:00Z], @secondary_a => ~U[2026-01-01 12:00:00Z], @secondary_b => ~U[2026-01-01 12:00:00Z]}, ~U[2026-01-01 12:01:00Z])
+
+      assert [@secondary_a, @secondary_b] == selectable(topology, 90_000)
+
+      ## the second one is 80 seconds behind: 80s + 10s heartbeat = 90s
+      topology = put_in(topology.servers[@secondary_b].last_write_date, ~U[2026-01-01 11:58:40Z])
+      assert [@secondary_a, @secondary_b] == selectable(topology, 90_000)
+      assert [@secondary_a] == selectable(topology, 89_999)
+    end
+
+    test "without a primary the lag is measured against the newest secondary" do
+      ## the newer date has the smaller day: the dates have to be compared as dates
+      topology =
+        repl_set_no_master()
+        |> put_dates(%{@secondary_a => ~U[2026-02-01 00:05:00Z], @secondary_b => ~U[2026-01-31 23:55:00Z]}, ~U[2026-02-01 00:05:01Z])
+
+      assert [@secondary_a] == selectable(topology, 90_000)
+    end
+
+    test "secondary_preferred falls back to the primary when the secondaries are stale" do
+      topology =
+        repl_set_with_master()
+        |> put_dates(%{"localhost:27018" => ~U[2026-01-01 12:00:00Z], @secondary_a => ~U[2026-01-01 11:50:00Z], @secondary_b => ~U[2026-01-01 11:50:00Z]}, ~U[2026-01-01 12:00:01Z])
+
+      assert ["localhost:27018"] == selectable(topology, 90_000, :secondary_preferred)
+    end
+
+    defp put_dates(topology, last_write_dates, last_update_time) do
+      servers =
+        Map.new(topology.servers, fn {address, server} ->
+          {address, %{server | last_write_date: last_write_dates[address], last_update_time: last_update_time, round_trip_time: 1}}
+        end)
+
+      topology |> Map.put(:servers, servers) |> Map.put(:heartbeat_frequency_ms, 10_000)
+    end
+
+    defp selectable(topology, max_staleness_ms, mode \\ :secondary) do
+      opts = [read_preference: ReadPreference.merge_defaults(%{mode: mode, max_staleness_ms: max_staleness_ms})]
+
+      1..50
+      |> Enum.map(fn _ ->
+        {:ok, {address, _opts}} = TopologyDescription.select_servers(topology, :read, opts)
+        address
+      end)
+      |> Enum.uniq()
+      |> Enum.sort()
+    end
+  end
 end

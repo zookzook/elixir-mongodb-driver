@@ -268,10 +268,9 @@ defmodule Mongo.TopologyDescription do
 
     servers
     |> Enum.filter(fn
-      {_, %{type: :rs_secondary} = secondary} -> calc_staleness(primary, secondary, topology) < max_staleness_ms
+      {_, %{type: :rs_secondary} = secondary} -> calc_staleness(primary, secondary, topology) <= max_staleness_ms
       {_, _other} -> true
     end)
-    |> Enum.into(%{})
   end
 
   ##
@@ -282,15 +281,12 @@ defmodule Mongo.TopologyDescription do
   end
 
   ##
-  # find server with the max last write date!
+  # find the secondary with the max last write date!
   #
   defp find_max_secondary(servers) do
-    Enum.reduce(servers, {0, nil}, fn {_, server}, {max, max_server} ->
-      case server.last_write_date > max do
-        true -> {server.last_write_date, server}
-        false -> {max, max_server}
-      end
-    end)
+    servers
+    |> Enum.filter(fn {_, server} -> server.type == :rs_secondary end)
+    |> Enum.max_by(fn {_, server} -> server.last_write_date end, DateTime, fn -> {nil, nil} end)
   end
 
   ##
@@ -312,7 +308,7 @@ defmodule Mongo.TopologyDescription do
   ## (S.lastUpdateTime - S.lastWriteDate) - (P.lastUpdateTime - P.lastWriteDate) + heartbeatFrequencyMS
   ##
   defp calc_staleness(primary, secondary, %{type: :replica_set_with_primary, heartbeat_frequency_ms: freq}) do
-    DateTime.diff(secondary.last_update_time, secondary.last_write_date, :millisecond) + DateTime.diff(primary.last_update_time, primary.last_write_date, :millisecond) + freq
+    DateTime.diff(secondary.last_update_time, secondary.last_write_date, :millisecond) - DateTime.diff(primary.last_update_time, primary.last_write_date, :millisecond) + freq
   end
 
   defp select_tag_sets(servers, []) do
