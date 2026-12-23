@@ -136,16 +136,21 @@ defmodule Mongo.BulkWriteResult do
             write_concern_errors: []
 
   def insert_result(count, ids, errors) do
-    ids = Enum.reduce(errors, ids, fn error, ids -> filter_ids(ids, error) end)
+    ids = inserted_ids(count, ids, for(%{"index" => index} <- errors, do: index))
     %BulkWriteResult{inserted_count: count, inserted_ids: ids, errors: errors}
   end
 
-  defp filter_ids(ids, %{"code" => 11_000, "index" => index}) do
-    Enum.take(ids, index)
-  end
+  defp inserted_ids(_count, ids, []), do: ids
 
-  defp filter_ids(ids, _other) do
+  ## with `ordered: false` the documents after a failed one are inserted, otherwise the server stops at the first error
+  defp inserted_ids(count, ids, failed) do
+    failed = MapSet.new(failed)
+
     ids
+    |> Enum.with_index()
+    |> Enum.reject(fn {_id, index} -> MapSet.member?(failed, index) end)
+    |> Enum.take(count)
+    |> Enum.map(fn {id, _index} -> id end)
   end
 
   def update_result(matched_count, modified_count, upserted_count, ids, errors) do
