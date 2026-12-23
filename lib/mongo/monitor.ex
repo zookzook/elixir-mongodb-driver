@@ -96,7 +96,9 @@ defmodule Mongo.Monitor do
          heartbeat_frequency_ms: heartbeat_frequency_ms,
          ## options
          opts: opts,
-         streaming_pid: nil
+         streaming_pid: nil,
+         ## the timer of the next update
+         timer: nil
        }}
     end
   end
@@ -165,9 +167,25 @@ defmodule Mongo.Monitor do
     new_state = update_server_description(state)
 
     ## debug info("Calling update: #{inspect new_state.address}, #{inspect new_state.heartbeat_frequency_ms}")
-    Process.send_after(self(), :update, new_state.heartbeat_frequency_ms)
 
-    {:noreply, new_state}
+    {:noreply, schedule_update(new_state)}
+  end
+
+  ##
+  # There is only one timer: an update that was triggered by a reconnect or by `force_check/1` replaces the scheduled
+  # update. Otherwise each of them would start another endless series of updates.
+  ##
+  defp schedule_update(%{timer: timer, heartbeat_frequency_ms: heartbeat_frequency_ms} = state) do
+    if timer != nil and Process.cancel_timer(timer) == false do
+      ## the timer has expired, its message may be waiting
+      receive do
+        :update -> :ok
+      after
+        0 -> :ok
+      end
+    end
+
+    %{state | timer: Process.send_after(self(), :update, heartbeat_frequency_ms)}
   end
 
   ##

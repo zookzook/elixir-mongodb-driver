@@ -95,4 +95,30 @@ defmodule Mongo.TopologyTest do
       assert {:ok, %Mongo.DeleteResult{deleted_count: 1}} = Mongo.delete_one(mongo_pid, "test", %{_id: new_id})
     end
   end
+
+  test "a forced check of a server does not start another series of heartbeats" do
+    top = start_topology()
+    assert {:ok, _} = Mongo.ping(top)
+
+    %{monitors: %{"127.0.0.1:27017" => monitor}} = Mongo.Topology.get_state(top)
+    Mongo.Monitor.set_heartbeat_frequency_ms(monitor, 100)
+    for _ <- 1..5, do: Mongo.Monitor.force_check(monitor)
+    assert %{heartbeat_frequency_ms: 100} = Mongo.Monitor.get_state(monitor)
+
+    :erlang.trace(monitor, true, [:receive])
+    Process.sleep(1_000)
+    :erlang.trace(monitor, false, [:receive])
+
+    ## one series has 10 heartbeats per second
+    assert count_heartbeats(monitor, 0) in 1..12
+  end
+
+  defp count_heartbeats(monitor, n) do
+    receive do
+      {:trace, ^monitor, :receive, :update} -> count_heartbeats(monitor, n + 1)
+      {:trace, ^monitor, :receive, _other} -> count_heartbeats(monitor, n)
+    after
+      0 -> n
+    end
+  end
 end
