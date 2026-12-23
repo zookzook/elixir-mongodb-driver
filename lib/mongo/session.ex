@@ -622,6 +622,21 @@ defmodule Mongo.Session do
     {:keep_state_and_data, conn}
   end
 
+  ##
+  # The transaction was neither committed nor aborted, for example because the function of `Mongo.transaction/3` has
+  # thrown a value or exited. The server would keep it and its locks open until the timeout of the transaction.
+  #
+  def handle_call_event(:end_session, :transaction_in_progress, %Session{server_session: session_server} = data) do
+    try do
+      run_abort_command(data)
+    catch
+      ## the connection pool has stopped
+      :exit, _reason -> :ok
+    end
+
+    {:stop_and_reply, {:ok, session_server}}
+  end
+
   def handle_call_event(:end_session, _state, %Session{server_session: session_server}) do
     {:stop_and_reply, {:ok, session_server}}
   end
