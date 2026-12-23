@@ -95,7 +95,7 @@ defmodule BSON.DecoderGenerator do
       defp subtype(0x03), do: :uuid_old
       defp subtype(0x04), do: :uuid
       defp subtype(0x05), do: :md5
-      defp subtype(int) when is_integer(int) and int in 0x80..0xFF, do: int
+      defp subtype(int) when is_integer(int) and int in 0x06..0xFF, do: int
 
       defp type(@type_string, <<size::int32(), rest::binary>>) do
         size = size - 1

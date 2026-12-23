@@ -206,5 +206,5 @@ defmodule BSON.Encoder do
   defp subtype(:uuid_old), do: 0x03
   defp subtype(:uuid), do: 0x04
   defp subtype(:md5), do: 0x05
-  defp subtype(int) when is_integer(int) and int in 0x80..0xFF, do: 0x80
+  defp subtype(int) when is_integer(int) and int in 0x06..0xFF, do: int
 end
