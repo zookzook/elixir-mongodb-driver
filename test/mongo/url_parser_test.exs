@@ -257,6 +257,20 @@ defmodule Mongo.UrlParserTest do
              ]
     end
 
+    test "the database and the options are percent-decoded" do
+      url = "mongodb://localhost:27017/my%2Ddb?replicaSet=set%20name&tlsCAFile=%2Fetc%2Fssl%2Fc++%2Fca.pem&readPreference=secondary&readPreferenceTags=dc:east%2Cwest,usage:a%3Ab%20c"
+      opts = UrlParser.parse_url(url: url)
+
+      assert opts[:database] == "my-db"
+      assert opts[:set_name] == "set name"
+      assert opts[:ssl_opts][:cacertfile] == ~c"/etc/ssl/c++/ca.pem"
+      assert opts[:read_preference] == %{mode: :secondary, tags: [dc: "east,west", usage: "a:b c"]}
+    end
+
+    test "the application name" do
+      assert UrlParser.parse_url(url: "mongodb://localhost:27017/?appName=my%20app") == [appname: "my app", seeds: ["localhost:27017"]]
+    end
+
     test "url with directConnection" do
       for direct_connection <- ["true", "false"] do
         assert UrlParser.parse_url(url: "mongodb://seed1.domain.com:27017/db_name?directConnection=#{direct_connection}") == [
