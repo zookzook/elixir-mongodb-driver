@@ -255,6 +255,8 @@ defmodule Mongo.WriteConcernError do
 
   A bulk write collects these errors in `:write_concern_errors` of the `Mongo.BulkWriteResult`. Their `:result` is
   `nil`, because the counts and ids of the bulk write are in the `Mongo.BulkWriteResult`.
+
+  For `Mongo.create/3` and `Mongo.rename_collection/4` the `:result` is `:ok`.
   """
   defexception [:message, :code, :code_name, :error_info, :error_labels, :result]
 

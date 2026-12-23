@@ -194,6 +194,26 @@ defmodule Mongo.WriteConcernErrorTest do
     assert {:ok, 10} = Mongo.count_documents(top, coll, %{})
   end
 
+  test "create and rename_collection return the error, the collection is created and renamed", %{pid: top} do
+    coll = unique_collection()
+
+    assert {:error, %WriteConcernError{code: 100, code_name: "UnsatisfiableWriteConcern", error_labels: [], result: :ok}} = Mongo.create(top, coll, @unsatisfiable)
+    assert {:ok, %{"cursor" => %{"firstBatch" => [%{"name" => ^coll}]}}} = Mongo.command(top, listCollections: 1, filter: %{name: coll}, nameOnly: true)
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 1})
+
+    assert {:error, %WriteConcernError{code: 100, result: :ok}} = Mongo.rename_collection(top, "mongodb_test." <> coll, "mongodb_test." <> coll <> "_renamed", @unsatisfiable)
+    assert %{"_id" => 1} = Mongo.find_one(top, coll <> "_renamed", %{})
+    assert nil == Mongo.find_one(top, coll, %{})
+
+    assert :ok = Mongo.create(top, coll, w: 1)
+    assert :ok = Mongo.rename_collection(top, "mongodb_test." <> coll, "mongodb_test." <> coll <> "_again", w: 1)
+
+    ## the server answers a create of an existing collection with ok if the options are the same
+    assert {:error, %WriteConcernError{code: 100, result: :ok}} = Mongo.create(top, coll <> "_again", @unsatisfiable)
+    assert {:error, %Mongo.Error{code: 48}} = Mongo.create(top, coll <> "_again", [capped: true, size: 4096] ++ @unsatisfiable)
+    assert {:error, %Mongo.Error{code: 48}} = Mongo.rename_collection(top, "mongodb_test." <> coll <> "_again", "mongodb_test." <> coll <> "_renamed", @unsatisfiable)
+  end
+
   test "Mongo.command/3 returns the reply of the server", %{pid: top} do
     coll = unique_collection()
 

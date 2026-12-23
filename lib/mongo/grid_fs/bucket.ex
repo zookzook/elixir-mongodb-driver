@@ -101,8 +101,10 @@ defmodule Mongo.GridFs.Bucket do
 
   ##
   # The server has executed the write also if the write concern is not satisfied: `delete/2` goes on as before, so
-  # that the chunks are not left without their files document, and `rename/3` returns `{:ok, _}` as before.
+  # that the chunks are not left without their files document, `rename/3` returns `{:ok, _}` as before, and `new/2`
+  # goes on after it has created the collections.
   #
+  defp applied({:error, %Mongo.WriteConcernError{result: :ok}}), do: :ok
   defp applied({:error, %Mongo.WriteConcernError{result: result}}), do: {:ok, result}
   defp applied(other), do: other
 
@@ -160,8 +162,8 @@ defmodule Mongo.GridFs.Bucket do
   # create the collection and indexes for files and chunks
   #
   defp create_indexes(%Bucket{topology_pid: topology_pid, opts: opts} = bucket) do
-    with :ok <- Mongo.create(topology_pid, files_collection_name(bucket), opts),
-         :ok <- Mongo.create(topology_pid, chunks_collection_name(bucket), opts),
+    with :ok <- topology_pid |> Mongo.create(files_collection_name(bucket), opts) |> applied(),
+         :ok <- topology_pid |> Mongo.create(chunks_collection_name(bucket), opts) |> applied(),
          :ok <- create_files_index(bucket),
          :ok <- create_chunks_index(bucket) do
       bucket

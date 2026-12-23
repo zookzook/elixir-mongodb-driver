@@ -764,9 +764,16 @@ that is rolled back later.
 This applies to `insert_one`, `insert_many`, `update_one`, `update_many`, `replace_one`, `Mongo.update/4`,
 `delete_one`, `delete_many` and the `find_one_and_*` functions. Where a function has a variant with `!`, that variant
 raises the error. If the server reports `writeErrors` as well, the `Mongo.WriteError` is returned.
-`Mongo.command/3` returns the reply of the server as it is, with the field `writeConcernError`. The commit of a
-transaction, `Mongo.create/3` and `Mongo.rename_collection/4` do not report the error yet, and GridFS returns
-`{:ok, _}` for the upload, the rename and the delete as before.
+`Mongo.command/3` returns the reply of the server as it is, with the field `writeConcernError`. GridFS returns
+`{:ok, _}` for the upload, the rename and the delete as before, and a new bucket creates its collections as before.
+
+`Mongo.create/3` and `Mongo.rename_collection/4` return the error as well, with `:ok` as `:result`: the primary has
+created or renamed the collection, and as above that may still be rolled back. This is also the answer to a `create`
+of a collection that already exists with the same options. A mongos reports it in another way: the mongos of
+MongoDB 7.0 and 8.0 answers such a `create` with a `Mongo.Error` with code 100, although the collection is created.
+
+The commit of a transaction does not report the error yet. The functions for indexes and for dropping a collection
+or a database and an `aggregate` with `$out` or `$merge` do not report it either.
 
 A bulk write returns a `Mongo.BulkWriteResult` and collects these errors in its field `:write_concern_errors`, apart
 from the write errors in `:errors`. There is one `Mongo.WriteConcernError` for each command of the bulk write that
