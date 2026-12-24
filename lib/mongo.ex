@@ -155,6 +155,10 @@ defmodule Mongo do
   option `transaction_retry_timeout_s: 10`. In this case after 10 seconds of retrying, the function will return
   an error.
 
+  If the server has committed the transaction without satisfying the write concern, the commit is repeated in the same way. If that
+  does not help, the function returns `{:error, %Mongo.WriteConcernError{}}` with the result of `fun` as `:result`. The transaction
+  is not aborted then, so do not simply run it again. See the section "Write Concern Errors" in the README.
+
   ## Example
 
       {:ok, ids} = Mongo.transaction(top, fn ->
@@ -271,6 +275,10 @@ defmodule Mongo do
       ## everything is okay
       :ok ->
         {:ok, result}
+
+      ## the server has committed the transaction, so there is nothing to abort
+      {:error, %Mongo.WriteConcernError{} = error} ->
+        {:error, %Mongo.WriteConcernError{error | result: result}}
 
       error ->
         ## the rest is an error

@@ -516,6 +516,10 @@ defmodule Mongo.Repo do
   option `transaction_retry_timeout_s: 10`. In this case after 10 seconds of retrying, the function will return
   an error.
 
+  If the server has committed the transaction without satisfying the write concern, the commit is repeated in the same way. If that
+  does not help, the function returns `{:error, %Mongo.WriteConcernError{}}` with the result of `fun` as `:result`. The transaction
+  is not aborted then, so do not simply run it again. See the section "Write Concern Errors" in the README.
+
   You can nest the function calls. In this case the first session will be reused.
   """
   @callback transaction(fun :: (... -> {:ok, any()} | :error), opts :: Keyword.t()) :: {:ok, any()} | :error | {:error, any()}
