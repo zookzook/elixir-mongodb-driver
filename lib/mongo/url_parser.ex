@@ -55,11 +55,13 @@ defmodule Mongo.UrlParser do
     "tlsAllowInvalidCertificates" => ["true", "false"],
     "compressors" => @compressors,
     "uuidRepresentation" => ["standard", "csharpLegacy", "javaLegacy", "pythonLegacy"],
+    "appName" => :string,
     # Elixir Driver options
     "type" => ["unknown", "single", "replicaSetNoPrimary", "sharded"]
   }
 
   @driver_option_map %{
+    app_name: :appname,
     max_pool_size: :pool_size,
     replica_set: :set_name,
     w_timeout: :wtimeout
@@ -105,7 +107,7 @@ defmodule Mongo.UrlParser do
   defp add_option([key, value], opts), do: add_option({key, value}, opts)
 
   defp add_option({key, value}, opts) do
-    case parse_option_value(key, value) do
+    case parse_option_value(key, decode_percent(key, value)) do
       nil ->
         opts
 
@@ -115,18 +117,17 @@ defmodule Mongo.UrlParser do
           |> Macro.underscore()
           |> String.to_atom()
 
-        value = decode_percent(key, value)
-
         Keyword.put_new(opts, @driver_option_map[key] || key, value)
     end
   end
 
   defp add_option(_other, acc), do: acc
 
-  defp decode_percent(:username, value), do: URI.decode_www_form(value)
-  defp decode_percent(:password, value), do: URI.decode_www_form(value)
-  defp decode_percent(:auth_source, value), do: URI.decode_www_form(value)
-  defp decode_percent(_other, value), do: value
+  defp decode_percent(key, value) when key in ["username", "password", "authSource"], do: URI.decode_www_form(value)
+  ## the tags are split first, see to_tuple/1
+  defp decode_percent("readPreferenceTags", value), do: value
+  ## a `+` is not a space here, for example in the path of `tlsCAFile`
+  defp decode_percent(_other, value), do: URI.decode(value)
 
   defp parse_query_options(opts, %{"options" => options}) when is_binary(options) do
     options
@@ -305,7 +306,7 @@ defmodule Mongo.UrlParser do
   defp to_tuple(key_value) do
     case String.split(key_value, ":") do
       [key, value] ->
-        {String.to_atom(key), value}
+        {key |> URI.decode() |> String.to_atom(), URI.decode(value)}
 
       _other ->
         Logger.warning("Unable to parse the read preference tags #{inspect(key_value)}")
