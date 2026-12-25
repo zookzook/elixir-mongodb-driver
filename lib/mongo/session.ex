@@ -110,8 +110,13 @@ defmodule Mongo.Session do
   alias Mongo.Session
   alias Mongo.Session.ServerSession
   alias Mongo.Topology
+  alias Mongo.WriteConcernError
 
   @retry_timeout_seconds 120
+
+  ## the write concern can never be satisfied: UnknownReplWriteConcern and UnsatisfiableWriteConcern
+  @invalid_write_concern [79, 100]
+  @max_time_ms_expired 50
 
   @type t :: pid()
 
@@ -181,6 +186,10 @@ defmodule Mongo.Session do
 
   @doc """
   Commit the current transaction.
+
+  If the server has committed the transaction without satisfying the write concern, the function returns
+  `{:error, %Mongo.WriteConcernError{}}` with `:ok` as `:result`. The transaction is not open any more: it cannot be
+  aborted, but the commit can be repeated by calling the function again.
   """
   @spec commit_transaction(Session.t(), DateTime.t()) :: :ok | {:error, term()}
   def commit_transaction(pid) do
@@ -350,6 +359,10 @@ defmodule Mongo.Session do
       :ok ->
         {:ok, result}
 
+      ## the server has committed the transaction, so there is nothing to abort
+      {:error, %WriteConcernError{} = error} ->
+        {:error, %WriteConcernError{error | result: result}}
+
       error ->
         ## the rest is an error
         abort_transaction(session)
@@ -497,6 +510,21 @@ defmodule Mongo.Session do
     nil
   end
 
+  ##
+  # The server has committed the transaction, but the write concern is not satisfied: the commit can be repeated. For
+  # everything else the transaction is committed. The next command in the session or the next transaction ends this
+  # state, because the server can repeat only the commit of the latest transaction number.
+  #
+  def handle_call_event({:commit_transaction, start_time}, :commit_unconfirmed, data) do
+    data
+    |> run_commit_command(start_time, :retry)
+    |> handle_commit_result()
+  end
+
+  def handle_call_event(event, :commit_unconfirmed, data) do
+    handle_call_event(event, :transaction_committed, data)
+  end
+
   def handle_call_event(:start_transaction, transaction, %Session{server_session: session} = data) when transaction in [:no_transaction, :transaction_aborted, :transaction_committed] do
     {:next_state, :starting_transaction, %Session{data | recovery_token: nil, server_session: ServerSession.next_txn_num(session)}, :ok}
   end
@@ -591,10 +619,9 @@ defmodule Mongo.Session do
   end
 
   def handle_call_event({:commit_transaction, start_time}, :transaction_in_progress, data) do
-    case run_commit_command(data, start_time) do
-      :ok -> {:next_state, :transaction_committed, :ok}
-      error -> {:keep_state_and_data, error}
-    end
+    data
+    |> run_commit_command(start_time, :first)
+    |> handle_commit_result()
   end
 
   ## in other cases we will ignore the commit command
@@ -656,20 +683,23 @@ defmodule Mongo.Session do
     end
   end
 
-  ##
-  # Run the commit transaction command.
-  #
-  defp run_commit_command(session, start_time) do
-    run_commit_command(session, start_time, :first)
-  end
+  defp handle_commit_result(:ok), do: {:next_state, :transaction_committed, :ok}
+  defp handle_commit_result({:error, %WriteConcernError{}} = error), do: {:next_state, :commit_unconfirmed, error}
+  defp handle_commit_result(error), do: {:keep_state_and_data, error}
 
-  defp run_commit_command(%Session{conn: conn, recovery_token: recovery_token, server_session: %ServerSession{session_id: id, txn_num: txn_num}, opts: opts} = session, time, n) do
+  ##
+  # Run the commit transaction command. `unconfirmed` is the first write concern error of the earlier attempts.
+  #
+  defp run_commit_command(session, time, n, unconfirmed \\ nil)
+
+  defp run_commit_command(%Session{conn: conn, recovery_token: recovery_token, server_session: %ServerSession{session_id: id, txn_num: txn_num}, opts: opts} = session, time, n, unconfirmed) do
     ##
     # Drivers should apply a majority write concern when retrying commitTransaction to guard against a transaction being applied twice.
+    # Without a wtimeout of the caller the retry waits 10 seconds for the majority, as the specification asks for.
     write_concern =
       case n do
         :first -> write_concern(opts)
-        _ -> Map.put(write_concern(opts) || %{}, :w, :majority)
+        _ -> (write_concern(opts) || %{}) |> Map.put(:w, :majority) |> Map.put_new(:wtimeout, 10_000)
       end
 
     cmd =
@@ -684,18 +714,50 @@ defmodule Mongo.Session do
       ]
       |> filter_nils()
 
-    case Mongo.exec_command(conn, cmd, database: "admin") do
-      {:ok, _doc} ->
-        :ok
-
+    with {:ok, {_flags, doc}} <- Mongo.exec_command(conn, cmd, database: "admin"),
+         :ok <- check_write_concern(doc) do
+      :ok
+    else
       {:error, error} ->
         timeout = opts[:transaction_retry_timeout_s] || @retry_timeout_seconds
-        try_again = Error.has_label(error, "UnknownTransactionCommitResult") && DateTime.diff(DateTime.utc_now(), time, :second) < timeout
+        try_again = retry_commit?(error) && DateTime.diff(DateTime.utc_now(), time, :second) < timeout
+        unconfirmed = unconfirmed_commit(error, unconfirmed)
 
         case try_again do
-          true -> run_commit_command(session, time, :retry)
-          false -> {:error, error}
+          true -> run_commit_command(session, time, :retry, unconfirmed)
+          false -> {:error, unconfirmed || error}
         end
+    end
+  end
+
+  ##
+  # The server has committed the transaction, but the write concern is not satisfied. The driver has to add the label
+  # `UnknownTransactionCommitResult`, unless the write concern is not valid and a retry would fail in the same way.
+  #
+  defp check_write_concern(%{"writeConcernError" => _error} = doc) do
+    case WriteConcernError.new(doc, :ok) do
+      %WriteConcernError{code: code} = error when code in @invalid_write_concern -> {:error, error}
+      %WriteConcernError{error_labels: labels} = error -> {:error, %WriteConcernError{error | error_labels: Enum.uniq(["UnknownTransactionCommitResult" | labels])}}
+    end
+  end
+
+  defp check_write_concern(_doc), do: :ok
+
+  ## `maxTimeMS` is the limit of the caller for the commit, so the commit is not repeated after it has expired
+  defp retry_commit?(%{code: @max_time_ms_expired}), do: false
+  defp retry_commit?(error), do: Error.has_label(error, "UnknownTransactionCommitResult")
+
+  ##
+  # If a retry fails, for example because the primary stepped down, then the first write concern error still counts: the
+  # server has committed the transaction. Only `TransientTransactionError` tells that it has not. The errors of the
+  # retries can have the label `NoWritesPerformed`, which is true for the retry, but not for the transaction.
+  #
+  defp unconfirmed_commit(%WriteConcernError{} = error, unconfirmed), do: unconfirmed || error
+
+  defp unconfirmed_commit(error, unconfirmed) do
+    case Error.has_label(error, "TransientTransactionError") do
+      true -> nil
+      false -> unconfirmed
     end
   end
 

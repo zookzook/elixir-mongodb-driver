@@ -1,6 +1,8 @@
 defmodule Mongo.WriteConcernErrorTest do
   use CollectionCase
 
+  alias Mongo.Events.CommandStartedEvent
+  alias Mongo.Session
   alias Mongo.WriteConcernError
 
   ## A write concern with more nodes than the replica set has: the server applies the write and answers with the
@@ -292,14 +294,185 @@ defmodule Mongo.WriteConcernErrorTest do
     assert {:error, :not_locked} == Mongo.Migration.unlock(opts)
   end
 
+  test "the commit of a transaction returns the error with the result, the documents are stored", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert :ok = Mongo.create(top, coll)
+
+    assert {:error, %WriteConcernError{code: 100, code_name: "UnsatisfiableWriteConcern", error_labels: [], result: [1, 2]}} =
+             Mongo.transaction(
+               top,
+               fn ->
+                 {:ok, %{inserted_id: id1}} = Mongo.insert_one(top, coll, %{"_id" => 1})
+                 {:ok, %{inserted_id: id2}} = Mongo.insert_one(top, coll, %{"_id" => 2})
+                 {:ok, [id1, id2]}
+               end,
+               @unsatisfiable
+             )
+
+    assert {:error, %WriteConcernError{code: 100, result: :ok}} =
+             Mongo.transaction(
+               top,
+               fn ->
+                 {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 3})
+                 :ok
+               end,
+               @unsatisfiable
+             )
+
+    assert {:ok, 3} = Mongo.count_documents(top, coll, %{})
+
+    ## no retry, because this write concern can never be satisfied, and nothing to abort
+    assert [%{w: 9}, %{w: 9}] = commit_write_concerns(catcher)
+    assert [] = commands(catcher, :abortTransaction)
+  end
+
+  test "a session goes on after a commit with the error", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert :ok = Mongo.create(top, coll)
+
+    {:ok, session} = Session.start_session(top, :write, @unsatisfiable)
+    assert :ok = Session.start_transaction(session)
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 1}, session: session)
+    assert {:error, %WriteConcernError{code: 100, result: :ok}} = Session.commit_transaction(session)
+
+    ## the transaction is committed: it cannot be aborted, but the commit can be repeated and then needs the majority
+    assert :ok = Session.abort_transaction(session)
+    assert :ok = Session.commit_transaction(session)
+    assert :ok = Session.commit_transaction(session)
+    assert [%{w: 9}, %{w: :majority, wtimeout: 10_000}] = commit_write_concerns(catcher)
+    assert [] = commands(catcher, :abortTransaction)
+
+    ## the next transaction and the commands after it do not belong to the committed one
+    assert :ok = Session.start_transaction(session)
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 2}, session: session)
+    assert {:error, %WriteConcernError{code: 100}} = Session.commit_transaction(session)
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => 3}, session: session)
+    assert :ok = Session.commit_transaction(session)
+    assert [_, _, %{w: 9}] = commit_write_concerns(catcher)
+
+    assert :ok = Session.end_session(top, session)
+    assert {:ok, 3} = Mongo.count_documents(top, coll, %{})
+  end
+
+  @tag :rs_required
+  test "the commit of a transaction is repeated until the write concern is satisfied", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert :ok = Mongo.create(top, coll)
+
+    fail_with_write_concern_error(top, "commitTransaction", 64, "WriteConcernFailed", times: 2)
+    assert {:ok, 1} = insert_in_transaction(top, coll, 1, w: 1)
+    assert [%{w: 1}, %{w: :majority, wtimeout: 10_000}, %{w: :majority, wtimeout: 10_000}] = commit_write_concerns(catcher)
+
+    ## the wtimeout of the caller is kept
+    fail_with_write_concern_error(top, "commitTransaction", 64, "WriteConcernFailed")
+    assert {:ok, 2} = insert_in_transaction(top, coll, 2, w: 2, wtimeout: 500)
+    assert [_, _, _, %{w: 2, wtimeout: 500}, %{w: :majority, wtimeout: 500}] = commit_write_concerns(catcher)
+
+    assert {:ok, 2} = Mongo.count_documents(top, coll, %{})
+  end
+
+  @tag :rs_required
+  test "the commit of a transaction returns the error with the label after the timeout", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert :ok = Mongo.create(top, coll)
+
+    fail_with_write_concern_error(top, "commitTransaction", 64, "WriteConcernFailed")
+    assert {:error, %WriteConcernError{code: 64, error_labels: ["UnknownTransactionCommitResult"], result: 1} = error} = insert_in_transaction(top, coll, 1, transaction_retry_timeout_s: 0)
+    assert Mongo.Error.has_label(error, "UnknownTransactionCommitResult")
+
+    ## the labels of the reply are kept
+    fail_with_write_concern_error(top, "commitTransaction", 11_602, "InterruptedDueToReplStateChange")
+    assert {:error, %WriteConcernError{code: 11_602, error_labels: labels}} = insert_in_transaction(top, coll, 2, transaction_retry_timeout_s: 0)
+    assert ["RetryableWriteError", "UnknownTransactionCommitResult"] = Enum.sort(labels)
+
+    assert {:ok, 2} = Mongo.count_documents(top, coll, %{})
+    assert [] = commands(catcher, :abortTransaction)
+  end
+
+  @tag :rs_required
+  test "the commit of a transaction is not repeated if that does not help or maxTimeMS has expired", %{pid: top, catcher: catcher} do
+    coll = unique_collection()
+    assert :ok = Mongo.create(top, coll)
+
+    fail_with_write_concern_error(top, "commitTransaction", 79, "UnknownReplWriteConcern")
+    assert {:error, %WriteConcernError{code: 79, error_labels: [], result: 1}} = insert_in_transaction(top, coll, 1, w: 1)
+
+    fail_with_write_concern_error(top, "commitTransaction", 50, "MaxTimeMSExpired")
+    assert {:error, %WriteConcernError{code: 50, error_labels: ["UnknownTransactionCommitResult"], result: 2}} = insert_in_transaction(top, coll, 2, w: 1)
+
+    assert [%{w: 1}, %{w: 1}] = commit_write_concerns(catcher)
+    assert {:ok, 2} = Mongo.count_documents(top, coll, %{})
+  end
+
+  @tag :rs_required
+  test "the commit of a transaction returns the first error if a retry fails", %{pid: top} do
+    coll = unique_collection()
+    assert :ok = Mongo.create(top, coll)
+
+    ## the primary has committed the transaction and is not the primary any more
+    task = retry_commit_until_changed(top, coll, 1)
+    assert {:ok, _} = Mongo.admin_command(top, configureFailPoint: "failCommand", mode: %{times: 1}, data: %{failCommands: ["commitTransaction"], errorCode: 10_107})
+    assert {:error, %WriteConcernError{code: 64, error_labels: ["UnknownTransactionCommitResult"], result: 1}} = Task.await(task)
+
+    ## the error of the retry says nothing about the transaction
+    task = retry_commit_until_changed(top, coll, 2)
+    fail_with_write_concern_error(top, "commitTransaction", 50, "MaxTimeMSExpired")
+    assert {:error, %WriteConcernError{code: 64, result: 2}} = Task.await(task)
+    assert {:ok, 2} = Mongo.count_documents(top, coll, %{})
+
+    ## the server tells that the transaction is not committed
+    task = retry_commit_until_changed(top, coll, 3)
+    data = %{failCommands: ["commitTransaction"], errorCode: 251, errorLabels: ["TransientTransactionError"]}
+    assert {:ok, _} = Mongo.admin_command(top, configureFailPoint: "failCommand", mode: %{times: 1}, data: data)
+    assert {:error, %Mongo.Error{code: 251, error_labels: ["TransientTransactionError"]}} = Task.await(task)
+  end
+
+  ## each commit gets a write concern error until the caller changes the fail point
+  defp retry_commit_until_changed(top, coll, id) do
+    fail_with_write_concern_error(top, "commitTransaction", 64, "WriteConcernFailed", "alwaysOn")
+    test = self()
+
+    task =
+      Task.async(fn ->
+        Mongo.transaction(top, fn ->
+          {:ok, _} = Mongo.insert_one(top, coll, %{"_id" => id})
+          send(test, :inserted)
+          {:ok, id}
+        end)
+      end)
+
+    assert_receive :inserted, 5_000
+    Process.sleep(200)
+    task
+  end
+
+  defp insert_in_transaction(top, coll, id, opts) do
+    Mongo.transaction(
+      top,
+      fn ->
+        with {:ok, %{inserted_id: id}} <- Mongo.insert_one(top, coll, %{"_id" => id}), do: {:ok, id}
+      end,
+      opts
+    )
+  end
+
+  defp commit_write_concerns(catcher) do
+    catcher |> commands(:commitTransaction) |> Enum.map(fn command -> command[:writeConcern] end)
+  end
+
+  ## the commands with that name, the oldest first
+  defp commands(catcher, name) do
+    for %CommandStartedEvent{command_name: ^name, command: command} <- catcher |> EventCatcher.events() |> Enum.reverse(), do: command
+  end
+
   ## the server applies the next command with that name and adds the writeConcernError to its reply
-  defp fail_with_write_concern_error(top, command, code, code_name) do
+  defp fail_with_write_concern_error(top, command, code, code_name, mode \\ [times: 1]) do
     on_exit(fn -> Mongo.admin_command(top, configureFailPoint: "failCommand", mode: "off") end)
 
     assert {:ok, _} =
              Mongo.admin_command(top,
                configureFailPoint: "failCommand",
-               mode: [times: 1],
+               mode: mode,
                data: [failCommands: [command], writeConcernError: [code: code, codeName: code_name, errmsg: "injected"]]
              )
   end

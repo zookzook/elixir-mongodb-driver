@@ -772,8 +772,33 @@ created or renamed the collection, and as above that may still be rolled back. T
 of a collection that already exists with the same options. A mongos reports it in another way: the mongos of
 MongoDB 7.0 and 8.0 answers such a `create` with a `Mongo.Error` with code 100, although the collection is created.
 
-The commit of a transaction does not report the error yet. The functions for indexes and for dropping a collection
-or a database and an `aggregate` with `$out` or `$merge` do not report it either.
+The commit of a transaction returns the error too. The `:result` of `Mongo.transaction/3` is the result of your
+function, and the one of `Mongo.Session.commit_transaction/1` is `:ok`:
+
+```elixir
+Mongo.transaction(top, fn -> Mongo.insert_one(top, "dogs", %{name: "Greta"}) end, w: "majority", wtimeout: 500)
+
+{:error,
+ %Mongo.WriteConcernError{
+   message: "waiting for replication timed out",
+   code: 64,
+   error_labels: ["UnknownTransactionCommitResult"],
+   result: %Mongo.InsertOneResult{acknowledged: true, inserted_id: #BSON.ObjectId<...>},
+   ...
+ }}
+```
+
+The primary has committed the transaction, so there is nothing left to abort, and as above the transaction may still be
+rolled back. Do not simply run it again, because its writes may be applied twice. Repeating the commit is safe, and the
+driver does it as for the other errors with the label `UnknownTransactionCommitResult`: it sends the commit with
+`w: :majority` until the write concern is satisfied or `:transaction_retry_timeout_s` (120 seconds by default) has
+passed. The retries keep your `wtimeout` and otherwise wait up to 10 seconds each. After a retry `{:ok, _}` means that
+the majority has the transaction, also if your `w` asked for more nodes. The commit is not repeated if the write concern
+is not valid, for example if `w` is greater than the number of nodes (such an error does not have the label), or if
+`:max_commit_time_ms` has expired.
+
+The functions for indexes and for dropping a collection or a database and an `aggregate` with `$out` or `$merge` do not
+report the error yet.
 
 A bulk write returns a `Mongo.BulkWriteResult` and collects these errors in its field `:write_concern_errors`, apart
 from the write errors in `:errors`. There is one `Mongo.WriteConcernError` for each command of the bulk write that

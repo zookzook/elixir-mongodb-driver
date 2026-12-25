@@ -257,6 +257,9 @@ defmodule Mongo.WriteConcernError do
   `nil`, because the counts and ids of the bulk write are in the `Mongo.BulkWriteResult`.
 
   For `Mongo.create/3` and `Mongo.rename_collection/4` the `:result` is `:ok`.
+
+  For `Mongo.transaction/3` the `:result` is the result of the given function. The transaction is committed on the primary
+  and cannot be aborted any more.
   """
   defexception [:message, :code, :code_name, :error_info, :error_labels, :result]
 
