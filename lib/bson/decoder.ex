@@ -203,15 +203,8 @@ defmodule BSON.DecoderGenerator do
         {:"-inf", rest}
       end
 
-      defp type(@type_float, <<0, 0, 0, 0, 0, 0, 248::little-integer-size(8), 127::little-integer-size(8), rest::binary>>) do
-        {:NaN, rest}
-      end
-
-      defp type(@type_float, <<0, 0, 0, 0, 0, 0, 248::little-integer-size(8), 255::little-integer-size(8), rest::binary>>) do
-        {:NaN, rest}
-      end
-
-      defp type(@type_float, <<1, 0, 0, 0, 0, 0, 240::little-integer-size(8), 127::little-integer-size(8), rest::binary>>) do
+      # Every other value with all exponent bits set is a NaN. The sign and the payload differ between the writers.
+      defp type(@type_float, <<_::binary(6), 0xF::4, _::4, _sign::1, 0x7F::7, rest::binary>>) do
         {:NaN, rest}
       end
 
