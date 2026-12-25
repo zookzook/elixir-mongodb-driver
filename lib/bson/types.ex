@@ -5,7 +5,7 @@ defmodule BSON.Binary do
 
   @type t :: %__MODULE__{
           binary: binary,
-          subtype: :generic | :function | :binary_old | :uuid_old | :uuid | :md5 | 0x80..0xFF
+          subtype: :generic | :function | :binary_old | :uuid_old | :uuid | :md5 | 0x06..0xFF
         }
   defstruct binary: nil, subtype: :generic
 

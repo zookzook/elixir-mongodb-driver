@@ -13,11 +13,7 @@ defmodule BSON.CorpusTest do
 
       supported_valid_case =
         file != "multi-type-deprecated.json" and corpus["bson_type"] != "0x0C" and
-          not String.contains?(case_name, "NaN with payload") and
-          (corpus["bson_type"] != "0x05" or
-             (not String.contains?(case_name, "subtype 0x07") and
-                not String.contains?(case_name, "subtype 0x08") and
-                not String.contains?(case_name, "subtype 0x09")))
+          not String.contains?(case_name, "NaN with payload")
 
       if supported_valid_case do
         test "#{file} valid case #{index}: #{case_name} decodes" do
