@@ -182,6 +182,29 @@ defmodule BSONTest do
     assert decode(@bin_nan2) == @map_nan
   end
 
+  test "decode float NaN with any sign and payload" do
+    for bits <- [
+          # math.NaN() in Go
+          0x7FF8000000000001,
+          # "NaN with payload" of the BSON corpus
+          0x7FF8000000000012,
+          0x7FF0000000000002,
+          0x7FFFFFFFFFFFFFFF,
+          0xFFF8000000000001,
+          0xFFF0000000000001,
+          0xFFFFFFFFFFFFFFFF
+        ] do
+      assert decode(<<23, 0, 0, 0, 1, 97, 0, bits::little-64, 16, 98, 0, 1::little-32, 0>>) == %{"a" => :NaN, "b" => 1}
+    end
+  end
+
+  test "decode the largest finite floats" do
+    max = 1.797_693_134_862_315_7e308
+
+    assert decode(<<16, 0, 0, 0, 1, 97, 0, 0x7FEFFFFFFFFFFFFF::little-64, 0>>) == %{"a" => max}
+    assert decode(<<16, 0, 0, 0, 1, 97, 0, 0xFFEFFFFFFFFFFFFF::little-64, 0>>) == %{"a" => -max}
+  end
+
   test "encode float NaN" do
     assert encode(@map_nan) == @bin_nan
   end
