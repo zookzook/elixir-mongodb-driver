@@ -317,10 +317,11 @@ defmodule Mongo.BulkWrite do
   #
   defp collect({docs, ids}, :insert) do
     docs
+    |> Enum.zip(ids)
     |> Enum.map(fn
-      {:ok, %{"n" => n} = doc} -> check_write_concern(BulkWriteResult.insert_result(n, ids, doc["writeErrors"] || []), doc)
-      {:ok, other} -> check_write_concern(BulkWriteResult.empty(), other)
-      {:error, reason} -> BulkWriteResult.error(reason)
+      {{:ok, %{"n" => n} = doc}, ids} -> check_write_concern(BulkWriteResult.insert_result(n, ids, doc["writeErrors"] || []), doc)
+      {{:ok, other}, _ids} -> check_write_concern(BulkWriteResult.empty(), other)
+      {{:error, reason}, _ids} -> BulkWriteResult.error(reason)
     end)
     |> BulkWriteResult.reduce()
   end
@@ -365,12 +366,31 @@ defmodule Mongo.BulkWrite do
   defp filter_upsert_ids(_), do: []
 
   defp run_commands(session, {cmds, ids}, opts) do
-    {Enum.map(cmds, fn cmd -> Mongo.exec_command_session(session, cmd, opts) end), ids}
+    {run_commands(session, cmds, opts), ids}
   end
 
+  ##
+  # A group with more operations than `maxWriteBatchSize` has several commands. The server stops at the first error of a
+  # command, unless it is sent with `ordered: false`, and so the commands after it are not sent.
+  #
   defp run_commands(session, cmds, opts) do
-    Enum.map(cmds, fn cmd -> Mongo.exec_command_session(session, cmd, opts) end)
+    ordered? = Keyword.get(opts, :ordered) != false
+
+    cmds
+    |> Enum.reduce_while([], fn cmd, results ->
+      result = Mongo.exec_command_session(session, cmd, opts)
+
+      case ordered? and failed?(result) do
+        true -> {:halt, [result | results]}
+        false -> {:cont, [result | results]}
+      end
+    end)
+    |> Enum.reverse()
   end
+
+  defp failed?({:ok, %{"writeErrors" => [_ | _]}}), do: true
+  defp failed?({:ok, _doc}), do: false
+  defp failed?({:error, _reason}), do: true
 
   defp get_insert_cmds(coll, docs, max_batch_size, opts) do
     {ids, docs} = assign_ids(docs)
@@ -380,11 +400,11 @@ defmodule Mongo.BulkWrite do
       |> Enum.chunk_every(max_batch_size)
       |> Enum.map(fn inserts -> get_insert_cmd(coll, inserts, opts) end)
 
-    {cmds, ids}
+    {cmds, Enum.chunk_every(ids, max_batch_size)}
   end
 
   defp get_insert_cmd(coll, inserts, opts) do
-    [insert: coll, documents: inserts, writeConcern: write_concern(opts)] |> filter_nils()
+    [insert: coll, documents: inserts, ordered: Keyword.get(opts, :ordered), writeConcern: write_concern(opts)] |> filter_nils()
   end
 
   defp get_delete_cmds(coll, docs, max_batch_size, opts) do

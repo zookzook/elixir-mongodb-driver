@@ -236,4 +236,35 @@ defmodule Mongo.BulkWritesTest do
     assert %{:inserted_count => 2, :inserted_ids => [2, 1]} == Map.take(result, [:inserted_count, :inserted_ids])
     assert {:ok, 2} == Mongo.count(top.pid, coll, %{})
   end
+
+  test "ordered: false continues after a failed insert", top do
+    coll = unique_collection()
+
+    for bulk <- [UnorderedBulk.new(coll), OrderedBulk.new(coll)] do
+      Mongo.delete_many(top.pid, coll, %{})
+      docs = Enum.map([1, 2, 2, 3, 3, 4], &{:insert, %{_id: &1}})
+      bulk = Enum.reduce(docs, bulk, fn op, %module{} = bulk -> module.push(op, bulk) end)
+      result = BulkWrite.write(top.pid, bulk, ordered: false)
+
+      assert %BulkWriteResult{inserted_count: 4, errors: [%{"code" => 11_000}, %{"code" => 11_000}]} = result
+      assert [1, 2, 3, 4] == Enum.sort(result.inserted_ids)
+      assert {:ok, 4} == Mongo.count(top.pid, coll, %{})
+    end
+  end
+
+  test "a failed command stops the commands after it, unless ordered: false", top do
+    coll = unique_collection()
+    {:ok, %{max_write_batch_size: size}} = Mongo.limits(top.pid)
+    ## the inserts need two commands, and the second insert fails
+    bulk = Enum.reduce([1 | Enum.to_list(1..(size + 1))], OrderedBulk.new(coll), &OrderedBulk.insert_one(&2, %{_id: &1}))
+
+    assert %BulkWriteResult{inserted_count: 1, inserted_ids: [1], errors: [%{"code" => 11_000}]} = BulkWrite.write(top.pid, bulk)
+    assert {:ok, 1} == Mongo.count(top.pid, coll, %{})
+
+    Mongo.delete_many(top.pid, coll, %{})
+    result = BulkWrite.write(top.pid, bulk, ordered: false)
+    assert result.inserted_count == size + 1
+    assert length(result.inserted_ids) == size + 1
+    assert {:ok, size + 1} == Mongo.count(top.pid, coll, %{})
+  end
 end
