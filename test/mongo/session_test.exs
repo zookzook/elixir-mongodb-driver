@@ -302,6 +302,32 @@ defmodule Mongo.SessionTest do
 
   @tag :mongo_4_2
   @tag :rs_required
+  test "a transaction is aborted when its function throws or exits", %{top: top} do
+    coll = unique_collection()
+    Mongo.delete_many(top, coll, %{})
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{name: "Greta"})
+    ## has sessions of its own, so it cannot end the transaction by reusing the session
+    assert {:ok, other} = Mongo.TestConnection.connect()
+
+    for {kind, fun} <- [throw: &throw/1, exit: &exit/1] do
+      assert {kind, :stop} ==
+               (try do
+                  Mongo.transaction(top, fn ->
+                    {:ok, _} = Mongo.update_one(top, coll, %{name: "Greta"}, %{"$set": %{kind: "cat"}})
+                    fun.(:stop)
+                  end)
+                catch
+                  kind, value -> {kind, value}
+                end)
+
+      ## the document is no longer locked by the transaction, and the update of the transaction is gone
+      assert {:ok, %Mongo.UpdateResult{modified_count: 1}} = Mongo.update_one(other, coll, %{name: "Greta"}, %{"$set": %{age: kind}}, timeout: 1_000)
+      refute other |> Mongo.find_one(coll, %{name: "Greta"}) |> Map.has_key?("kind")
+    end
+  end
+
+  @tag :mongo_4_2
+  @tag :rs_required
   test "transaction_abort_exception", %{top: top} do
     coll = "dogs_with_transaction_abort_exception"
 
