@@ -173,6 +173,9 @@ defmodule Mongo.Session do
 
   @doc """
   Start a new transaction.
+
+  Returns `{:error, %Mongo.Error{}}` if a transaction has been started in the session and has not been committed or
+  aborted, also after `commit_transaction/1` has returned an error. That transaction goes on.
   """
   @spec start_transaction(Session.t()) :: :ok | {:error, term()}
   def start_transaction(pid) do
@@ -302,8 +305,13 @@ defmodule Mongo.Session do
   end
 
   def run_in_transaction(topology_pid, session, fun, start_time, opts) do
-    start_transaction(session)
+    ## the function is not called in a transaction that someone else has started
+    with :ok <- start_transaction(session) do
+      run_function_in_transaction(topology_pid, session, fun, start_time, opts)
+    end
+  end
 
+  defp run_function_in_transaction(topology_pid, session, fun, start_time, opts) do
     case run_function(fun, Keyword.merge(opts, session: session)) do
       :ok ->
         handle_commit(session, start_time)
@@ -499,6 +507,11 @@ defmodule Mongo.Session do
 
   def handle_call_event(:start_transaction, transaction, %Session{server_session: session} = data) when transaction in [:no_transaction, :transaction_aborted, :transaction_committed] do
     {:next_state, :starting_transaction, %Session{data | recovery_token: nil, server_session: ServerSession.next_txn_num(session)}, :ok}
+  end
+
+  ## a transaction has been started and is neither committed nor aborted: it goes on
+  def handle_call_event(:start_transaction, _transaction, _data) do
+    {:keep_state_and_data, {:error, Mongo.Error.exception("Transaction already in progress")}}
   end
 
   ##

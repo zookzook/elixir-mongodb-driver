@@ -488,6 +488,54 @@ defmodule Mongo.SessionTest do
   end
 
   @tag :mongo_3_6
+  test "start_transaction and run_in_transaction return an error if the session has started a transaction" do
+    ## the session is linked to the topology: the test has its own, so that a crash does not stop the other tests
+    assert {:ok, top} = Mongo.TestConnection.connect()
+    me = self()
+
+    {:ok, session} = Session.start_session(top, :write, [])
+    assert :ok = Session.start_transaction(session)
+    assert {:error, %Mongo.Error{message: "Transaction already in progress"}} = Session.start_transaction(session)
+
+    ## the function is not called in the transaction of the session
+    assert {:error, %Mongo.Error{message: "Transaction already in progress"}} = Session.run_in_transaction(top, session, fn _opts -> send(me, :called) end, DateTime.utc_now(), [])
+    refute_received :called
+
+    assert :ok = Session.abort_transaction(session)
+    assert :ok = Session.start_transaction(session)
+    assert :ok = Session.abort_transaction(session)
+    assert :ok == Session.end_session(top, session)
+  end
+
+  @tag :mongo_4_2
+  @tag :rs_required
+  test "start_transaction returns an error in a running transaction, and the transaction goes on" do
+    ## the session is linked to the topology: the test has its own, so that a crash does not stop the other tests
+    assert {:ok, top} = Mongo.TestConnection.connect()
+    coll = "start_transaction"
+    Mongo.delete_many(top, coll, %{})
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{name: "Wuff"})
+
+    {:ok, session} = Session.start_session(top, :write, [])
+    assert :ok = Session.start_transaction(session)
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{name: "Greta"}, session: session)
+    assert {:error, %Mongo.Error{message: "Transaction already in progress"}} = Session.start_transaction(session)
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{name: "Waldo"}, session: session)
+
+    ## both inserts are in the same transaction
+    assert {:ok, 1} == Mongo.count_documents(top, coll, %{})
+    assert :ok = Session.commit_transaction(session)
+    assert {:ok, 3} == Mongo.count_documents(top, coll, %{})
+
+    assert :ok = Session.start_transaction(session)
+    assert {:ok, _} = Mongo.insert_one(top, coll, %{name: "Tom"}, session: session)
+    assert :ok = Session.abort_transaction(session)
+    assert {:ok, 3} == Mongo.count_documents(top, coll, %{})
+
+    assert :ok == Session.end_session(top, session)
+  end
+
+  @tag :mongo_3_6
   test "a session is ended and its cursor is closed when its process is killed", %{top: top} do
     coll = unique_collection()
     Mongo.delete_many(top, coll, %{})
