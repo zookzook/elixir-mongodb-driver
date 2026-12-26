@@ -75,6 +75,9 @@ defmodule Mongo.UrlParser do
     |> Enum.filter(fn compressor -> compressor in @compressors end)
   end
 
+  ## the name of the mechanism in the option `:auth_mechanism`
+  defp parse_option_value("authMechanism", "MONGODB-X509"), do: :x509
+
   defp parse_option_value(key, value) do
     case @mongo_options[key] do
       :number ->
